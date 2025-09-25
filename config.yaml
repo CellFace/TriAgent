@@ -1,0 +1,26 @@
+# TriAgent centralized configuration
+# You can point TRIAGENT_CONFIG_FILE env var to this file path to activate it
+# Example:
+#   export TRIAGENT_CONFIG_FILE="/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/config.yaml"
+
+# ===== Models =====
+research_model: "anthropic:claude-sonnet-4-20250514"
+compression_model: anthropic:claude-sonnet-4-20250514        # if null, uses research_model
+final_report_model: anthropic:claude-sonnet-4-20250514       # if null, uses research_model
+
+# ===== Token Limits (optional) =====
+research_model_max_tokens: 120000
+compression_model_max_tokens: 120000
+final_report_model_max_tokens: 120000
+
+# ===== Temperatures =====
+research_temperature: 0.5
+compression_temperature: 0.0
+final_report_temperature: 0.0
+
+# ===== Iterations & Concurrency =====
+max_researcher_iterations: 3
+max_concurrent_research_units: 3
+
+# ===== Behavior Flags =====
+allow_clarification: true

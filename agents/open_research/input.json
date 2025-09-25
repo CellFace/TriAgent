@@ -1,0 +1,25 @@
+{
+  "user_goal": "Patients having bacterial infections have distinct biomarkers in blood tests",
+  "brief_1": {
+    "research_brief": "I need comprehensive evidence supporting the hypothesis that patients with bacterial infections, particularly in sepsis cases, have higher amounts of platelet microaggregates compared to healthy individuals or patients with non-bacterial conditions. Please focus on: (1) peer-reviewed studies demonstrating elevated platelet microaggregate levels in bacterial infections and sepsis, (2) the underlying pathophysiological mechanisms explaining this relationship, (3) diagnostic applications and clinical utility of measuring platelet microaggregates for detecting bacterial infections or sepsis, (4) sensitivity and specificity data for platelet microaggregate measurements as diagnostic markers, and (5) any comparative studies showing differences between bacterial versus viral or fungal infections. Prioritize linking directly to original research papers and official journal publications rather than review articles or secondary sources.",
+    "brief_1": "Patients with bacterial infections have higher platelet microaggregates; collect strong primary evidence and diagnostics metrics.",
+    "assumptions": [
+      "Primary literature is accessible",
+      "Platelet microaggregate measurement methods are standardized across studies"
+    ],
+    "open_questions": [
+      "What is the magnitude of increase in platelet microaggregates in bacterial infections vs controls?",
+      "How do platelet microaggregates differ between bacterial vs viral/fungal infections?"
+    ],
+    "success_metrics": [
+      "Multiple peer-reviewed studies confirm elevation",
+      "Clear mechanism described",
+      "Diagnostic performance (sensitivity/specificity) summarized"
+    ],
+    "query_seeds": [
+      "platelet microaggregates bacterial infection",
+      "sepsis platelet micro aggregates diagnostic sensitivity specificity"
+    ]
+  },
+  "brief_2": "The below are found to be major features and their importance scores to predict the target feature infection from data analysis tool: infection_type: 72.1078, lymph: 3.2050, t0_hr_avg: 1.3609, mono: 1.3421, t0_temp_avg: 1.1787, wbc103ul: 0.8276, neut103uL: 0.8246, ipf: 0.8001, ret106uL: 0.7104, rbc106ul_x_hct: 0.6980"
+}
