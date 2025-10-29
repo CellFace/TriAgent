@@ -1,6 +1,6 @@
 # 🧠 TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration
 
-TriAgent is a modular, LangGraph-powered research and AutoML framework that automates multi-stage AI workflows — from research scoping to final report generation 🚀
+TriAgent, a large language model (LLM)-based multi-agent framework that couples automated biomarker discovery with deep research for literature-grounded validation and novelty assessment. TriAgent employs a supervisor research agent to generate research topics and delegate targeted queries to specialized sub-agents for evidence retrieval from various data sources. Findings are synthesized to classify biomarkers as either grounded in existing knowledge or flagged as novel candidates, offering transparent justification and highlighting unexplored pathways in acute care risk stratification. Unlike prior frameworks limited to existing routine clinical biomarkers, TriAgent aims to deliver an end-to-end framework from data analysis to literature grounding to improve transparency, explainability and expand the frontier of potentially actionable clinical biomarkers.  
 
 # 🔍 What TriAgent Does
 
@@ -123,7 +123,7 @@ TriAgent/
 🔒 Token safety: outputs are clamped to model token limits  
 📈 Monitoring: reports and JSON summaries saved under runs/_artifacts  
 
-# 🔑 API & Provider Auth
+# 🔑 API Keys
 
 Provider	Required Keys  
 Anthropic	ANTHROPIC_API_KEY  
