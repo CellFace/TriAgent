@@ -13,12 +13,10 @@ TriAgent orchestrates an end-to-end research and modeling pipeline:
 It unifies LLMs (Anthropic, OpenAI, AWS Bedrock), local RAG, web search/scraping, and AutoML tools (H2O, scikit-learn) into one cohesive system.
 
 # 🧩 Prerequisites
-	•	🐍 Python 3.10+ (Docker image uses 3.13)
-	•	☕ Java runtime for H2O AutoML (default-jre-headless is installed in Docker)
-	•	🔑 API keys (add to .env):
 
-ANTHROPIC_API_KEY, OPENAI_API_KEY, TAVILY_API_KEY, LANGCHAIN_API_KEY
-AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
+•	🐍 Python 3.10+ (Docker image uses 3.13)
+•	☕ Java runtime for H2O AutoML (default-jre-headless is installed in Docker)
+•	🔑 API keys (add to .env): ANTHROPIC_API_KEY, OPENAI_API_KEY, TAVILY_API_KEY, LANGCHAIN_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
 
 # 🐳 Run with Docker
 
@@ -37,52 +35,54 @@ docker compose run --rm triagent
 Implemented in graph/, executed by triagent.main:
 
 # 1️⃣ Scoping (scoping node)
-	•	Clarifies user goal; may pause for input 🧑‍💻
-	•	Produces Brief-1 with assumptions, open questions, and seed ideas
+•	Clarifies user goal; may pause for input 🧑‍💻
+•	Produces Brief-1 with assumptions, open questions, and seed ideas
 
 # 2️⃣ Data Analysis (data_analysis node)
-	•	Runs EDA and H2O AutoML
-	•	Saves metrics, plots, and model artifacts under data/automl/<run_id>
-	•	Produces Brief-2 summarizing key insights
+•	Runs EDA and H2O AutoML
+•	Saves metrics, plots, and model artifacts under data/automl/<run_id>
+•	Produces Brief-2 summarizing key insights
 
 # 3️⃣ Deep Research (deep_research node)
-	•	Performs supervised, multi-agent RAG orchestration
-	•	Uses tools/rag/rag_tool_runner.py for retrieval
-	•	Aggregates evidence and topic-level findings
+•	Performs supervised, multi-agent RAG orchestration
+•	Uses tools/rag/rag_tool_runner.py for retrieval
+•	Aggregates evidence and topic-level findings
 
 # 4️⃣ Report Generation (report_generation node)
-	•	Synthesizes all findings into a structured final report
-	•	Optionally exports to PDF (reports/) and grades quality
+•	Synthesizes all findings into a structured final report
+•	Optionally exports to PDF (reports/) and grades quality
 
 # 🗂️ All artifacts/logs are saved under:
 
-runs/_artifacts/
-data/automl/
-reports/
+runs/_artifacts/ 
+data/automl/ 
+reports/ 
 
 # ⚙️ Configuration
 
 🧾 config.yaml
 
 Central config for model choices and runtime:
-	•	research_model, compression_model, and final_report_model
-	•	Provider IDs (Anthropic / OpenAI / AWS Bedrock)
-	•	Token/temperature settings per stage
+•	research_model, compression_model, and final_report_model
+•	Provider IDs (Anthropic / OpenAI / AWS Bedrock)
+•	Token/temperature settings per stage
 
 # 🌍 Environment Variables
 
 Use .env at repo root (mounted to /app/triagent/.env in Docker):
 
-Category	Variables
-LLMs	ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-Search	TAVILY_API_KEY (web retrieval), LANGCHAIN_API_KEY (LangSmith tracing)
-RAG & Caching	TRIAGENT_RAG_SERVER_MODE, TRIAGENT_CHROMA_SERVER_URL, TRIAGENT_MAX_CONCURRENT, TRIAGENT_ENABLE_CACHE, TRIAGENT_CACHE_TTL, TRIAGENT_REDIS_URL
+Category	Variables  
+LLMs	ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION. 
+Search	TAVILY_API_KEY (web retrieval), LANGCHAIN_API_KEY (LangSmith tracing) 
+RAG & Caching	TRIAGENT_RAG_SERVER_MODE, TRIAGENT_CHROMA_SERVER_URL, 
+TRIAGENT_MAX_CONCURRENT, TRIAGENT_ENABLE_CACHE, TRIAGENT_CACHE_TTL, TRIAGENT_REDIS_URL 
 
-📘 LLM setup handled in utils/llm_config.py — initializes clients and enforces token limits.
+📘 LLM setup handled in utils/llm_config.py — initializes clients and enforces token limits.  
 📘 Model selection for different agents can be set from config.yaml
 
 # 🗂️ Project Structure
 
+```
 TriAgent/
 ├── main.py              # CLI entrypoint
 ├── config.yaml          # Model/runtime config
@@ -102,6 +102,7 @@ TriAgent/
 ├── requirements.txt
 ├── data/                # Input CSVs & vector DBs
 └── reports/             # Exported reports
+```
 
 # 🌟 Key Features
 
