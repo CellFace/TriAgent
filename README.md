@@ -30,9 +30,10 @@ Run interactively with mounted local data/
 docker compose run --rm triagent
 ```
 
-# 🧬 Workflow Overview
+# Workflow Overview
 
-Implemented in graph/, executed by triagent.main:
+Implemented in graph/  
+Executed by triagent.main
 
 # 1️⃣ Scoping (scoping node)
 •	Clarifies user goal; may pause for input 🧑‍💻  
@@ -60,7 +61,7 @@ reports/
 
 # ⚙️ Configuration
 
-🧾 config.yaml  
+config.yaml  
 
 Central config for model choices and runtime:  
 •	research_model, compression_model, and final_report_model  
