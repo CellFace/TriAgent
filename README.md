@@ -1,8 +1,8 @@
-🧠 TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration
+# 🧠 TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration
 
 TriAgent is a modular, LangGraph-powered research and AutoML framework that automates multi-stage AI workflows — from research scoping to final report generation 🚀
 
-🔍 What TriAgent Does
+# 🔍 What TriAgent Does
 
 TriAgent orchestrates an end-to-end research and modeling pipeline:
 	1.	🧭 Scoping & Research Brief Generation → creates Brief-1
@@ -12,9 +12,7 @@ TriAgent orchestrates an end-to-end research and modeling pipeline:
 
 It unifies LLMs (Anthropic, OpenAI, AWS Bedrock), local RAG, web search/scraping, and AutoML tools (H2O, scikit-learn) into one cohesive system.
 
-⚡ Quick Start
-
-🧩 Prerequisites
+# 🧩 Prerequisites
 	•	🐍 Python 3.10+ (Docker image uses 3.13)
 	•	☕ Java runtime for H2O AutoML (default-jre-headless is installed in Docker)
 	•	🔑 API keys (add to .env):
@@ -22,44 +20,47 @@ It unifies LLMs (Anthropic, OpenAI, AWS Bedrock), local RAG, web search/scraping
 ANTHROPIC_API_KEY, OPENAI_API_KEY, TAVILY_API_KEY, LANGCHAIN_API_KEY
 AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
 
-🐳 Run with Docker
+# 🐳 Run with Docker
 
-# Build the image (fresh build)
+Build the image (fresh build)
+```bash
 docker compose build --no-cache triagent
+```
 
-# Run interactively with mounted local data/reports
+Run interactively with mounted local data/reports
+```bash
 docker compose run --rm triagent
+```
 
-🧬 Workflow Overview
+# 🧬 Workflow Overview
 
 Implemented in graph/, executed by triagent.main:
 
-1️⃣ Scoping (scoping node)
+# 1️⃣ Scoping (scoping node)
 	•	Clarifies user goal; may pause for input 🧑‍💻
 	•	Produces Brief-1 with assumptions, open questions, and seed ideas
 
-2️⃣ Data Analysis (data_analysis node)
+# 2️⃣ Data Analysis (data_analysis node)
 	•	Runs EDA and H2O AutoML
 	•	Saves metrics, plots, and model artifacts under data/automl/<run_id>
 	•	Produces Brief-2 summarizing key insights
 
-3️⃣ Deep Research (deep_research node)
+# 3️⃣ Deep Research (deep_research node)
 	•	Performs supervised, multi-agent RAG orchestration
 	•	Uses tools/rag/rag_tool_runner.py for retrieval
 	•	Aggregates evidence and topic-level findings
 
-4️⃣ Report Generation (report_generation node)
+# 4️⃣ Report Generation (report_generation node)
 	•	Synthesizes all findings into a structured final report
 	•	Optionally exports to PDF (reports/) and grades quality
 
-🗂️ All artifacts/logs are saved under:
+# 🗂️ All artifacts/logs are saved under:
 
 runs/_artifacts/
 data/automl/
 reports/
 
-
-⚙️ Configuration
+# ⚙️ Configuration
 
 🧾 config.yaml
 
@@ -68,7 +69,7 @@ Central config for model choices and runtime:
 	•	Provider IDs (Anthropic / OpenAI / AWS Bedrock)
 	•	Token/temperature settings per stage
 
-🌍 Environment Variables
+# 🌍 Environment Variables
 
 Use .env at repo root (mounted to /app/triagent/.env in Docker):
 
@@ -80,7 +81,7 @@ RAG & Caching	TRIAGENT_RAG_SERVER_MODE, TRIAGENT_CHROMA_SERVER_URL, TRIAGENT_MAX
 📘 LLM setup handled in utils/llm_config.py — initializes clients and enforces token limits.
 📘 Model selection for different agents can be set from config.yaml
 
-🗂️ Project Structure
+# 🗂️ Project Structure
 
 TriAgent/
 ├── main.py              # CLI entrypoint
@@ -102,7 +103,7 @@ TriAgent/
 ├── data/                # Input CSVs & vector DBs
 └── reports/             # Exported reports
 
-🌟 Key Features
+# 🌟 Key Features
 
 ✅ Graph-native orchestration (interrupts, checkpoints)
 ✅ Human-in-the-loop scoping for precision
@@ -112,7 +113,7 @@ TriAgent/
 ✅ Multi-provider LLM support (Anthropic, OpenAI, Bedrock)
 ✅ Dockerized runtime — reproducible & portable
 
-💡 Best Practices
+# 💡 Best Practices
 
 💾 Data placement: put CSV file under data/
 ⚙️ Feature control: input training and target indices to include only desired features
@@ -120,7 +121,7 @@ TriAgent/
 🔒 Token safety: outputs are clamped to model token limits
 📈 Monitoring: reports and JSON summaries saved under runs/_artifacts
 
-🔑 API & Provider Auth
+# 🔑 API & Provider Auth
 
 Provider	Required Keys
 Anthropic	ANTHROPIC_API_KEY
@@ -129,22 +130,24 @@ AWS Bedrock	AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
 Tavily	TAVILY_API_KEY
 LangChain	LANGCHAIN_API_KEY (+ optional tracing vars)
 
-🧩 RAG Configuration
+# 🧩 RAG Configuration
 
 Use env vars:
 
 TRIAGENT_RAG_SERVER_MODE=true
 TRIAGENT_CHROMA_SERVER_URL=http://localhost:8000
 
-📚 Citation
+# 📚 Citation
 
 TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration
 Kerem Delikoyun, Qianyu Chen, Win Sen Kuan, John Tshon Yit Soong, Matthew Edward Cove, Oliver Hayden
 https://arxiv.org/abs/2510.16080
 
+```bash
 @article{delikoyun2025triagent,
   title={TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration},
   author={Delikoyun, Kerem and Chen, Qianyu and Kuan, Win Sen and Soong, John Tshon Yit and Cove, Matthew Edward and Hayden, Oliver},
   journal={arXiv preprint arXiv:2510.16080},
   year={2025}
 }
+```
