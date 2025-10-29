@@ -39,46 +39,46 @@ Implemented in graph/, executed by triagent.main:
 •	Produces Brief-1 with assumptions, open questions, and seed ideas  
 
 # 2️⃣ Data Analysis (data_analysis node)
-•	Runs EDA and H2O AutoML
-•	Saves metrics, plots, and model artifacts under data/automl/<run_id>
-•	Produces Brief-2 summarizing key insights
+•	Runs EDA and H2O AutoML  
+•	Saves metrics, plots, and model artifacts under data/automl/<run_id>  
+•	Produces Brief-2 summarizing key insights  
 
 # 3️⃣ Deep Research (deep_research node)
-•	Performs supervised, multi-agent RAG orchestration
-•	Uses tools/rag/rag_tool_runner.py for retrieval
-•	Aggregates evidence and topic-level findings
+•	Performs supervised, multi-agent RAG orchestration  
+•	Uses tools/rag/rag_tool_runner.py for retrieval  
+•	Aggregates evidence and topic-level findings  
 
 # 4️⃣ Report Generation (report_generation node)
-•	Synthesizes all findings into a structured final report
-•	Optionally exports to PDF (reports/) and grades quality
+•	Synthesizes all findings into a structured final report  
+•	Optionally exports to PDF (reports/) and grades quality  
 
 # 🗂️ All artifacts/logs are saved under:
 
-runs/_artifacts/ 
-data/automl/ 
-reports/ 
+runs/_artifacts/  
+data/automl/  
+reports/  
 
 # ⚙️ Configuration
 
-🧾 config.yaml
+🧾 config.yaml  
 
-Central config for model choices and runtime:
-•	research_model, compression_model, and final_report_model
-•	Provider IDs (Anthropic / OpenAI / AWS Bedrock)
-•	Token/temperature settings per stage
+Central config for model choices and runtime:  
+•	research_model, compression_model, and final_report_model  
+•	Provider IDs (Anthropic / OpenAI / AWS Bedrock)  
+•	Token/temperature settings per stage  
 
 # 🌍 Environment Variables
 
-Use .env at repo root (mounted to /app/triagent/.env in Docker):
+Use .env at repo root (mounted to /app/triagent/.env in Docker):  
 
 Category	Variables  
-LLMs	ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION. 
-Search	TAVILY_API_KEY (web retrieval), LANGCHAIN_API_KEY (LangSmith tracing) 
-RAG & Caching	TRIAGENT_RAG_SERVER_MODE, TRIAGENT_CHROMA_SERVER_URL, 
+LLMs	ANTHROPIC_API_KEY, OPENAI_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION.  
+Search	TAVILY_API_KEY (web retrieval), LANGCHAIN_API_KEY (LangSmith tracing)  
+RAG & Caching	TRIAGENT_RAG_SERVER_MODE, TRIAGENT_CHROMA_SERVER_URL,
 TRIAGENT_MAX_CONCURRENT, TRIAGENT_ENABLE_CACHE, TRIAGENT_CACHE_TTL, TRIAGENT_REDIS_URL 
 
-📘 LLM setup handled in utils/llm_config.py — initializes clients and enforces token limits.  
-📘 Model selection for different agents can be set from config.yaml
+📘 LLM setup handled in utils/llm_config.py — initializes clients and enforces token limits.   
+📘 Model selection for different agents can be set from config.yaml  
 
 # 🗂️ Project Structure
 
@@ -106,42 +106,42 @@ TriAgent/
 
 # 🌟 Key Features
 
-✅ Graph-native orchestration (interrupts, checkpoints)
-✅ Human-in-the-loop scoping for precision
-✅ EDA + AutoML with feature inclusion control
-✅ Supervised deep research with integrated RAG
-✅ Final report synthesis (PDF + grading)
-✅ Multi-provider LLM support (Anthropic, OpenAI, Bedrock)
-✅ Dockerized runtime — reproducible & portable
+✅ Graph-native orchestration (interrupts, checkpoints)  
+✅ Human-in-the-loop scoping for precision  
+✅ EDA + AutoML with feature inclusion control  
+✅ Supervised deep research with integrated RAG  
+✅ Final report synthesis (PDF + grading)  
+✅ Multi-provider LLM support (Anthropic, OpenAI, Bedrock)  
+✅ Dockerized runtime — reproducible & portable  
 
 # 💡 Best Practices
 
-💾 Data placement: put CSV file under data/
-⚙️ Feature control: input training and target indices to include only desired features
-🧠 Model tuning: set models and providers in config.yaml
-🔒 Token safety: outputs are clamped to model token limits
-📈 Monitoring: reports and JSON summaries saved under runs/_artifacts
+💾 Data placement: put CSV file under data/  
+⚙️ Feature control: input training and target indices to include only desired features  
+🧠 Model tuning: set models and providers in config.yaml  
+🔒 Token safety: outputs are clamped to model token limits  
+📈 Monitoring: reports and JSON summaries saved under runs/_artifacts  
 
 # 🔑 API & Provider Auth
 
-Provider	Required Keys
-Anthropic	ANTHROPIC_API_KEY
-OpenAI	OPENAI_API_KEY
-AWS Bedrock	AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-Tavily	TAVILY_API_KEY
-LangChain	LANGCHAIN_API_KEY (+ optional tracing vars)
+Provider	Required Keys  
+Anthropic	ANTHROPIC_API_KEY  
+OpenAI	OPENAI_API_KEY  
+AWS Bedrock	AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION  
+Tavily	TAVILY_API_KEY  
+LangChain	LANGCHAIN_API_KEY (+ optional tracing vars)  
 
 # 🧩 RAG Configuration
 
-Use env vars:
+Use env vars:  
 
-TRIAGENT_RAG_SERVER_MODE=true
-TRIAGENT_CHROMA_SERVER_URL=http://localhost:8000
+TRIAGENT_RAG_SERVER_MODE=true  
+TRIAGENT_CHROMA_SERVER_URL=http://localhost:8000  
 
 # 📚 Citation
 
 TriAgent: Automated Biomarker Discovery with Deep Research Grounding for Triage in Acute Care by LLM-Based Multi-Agent Collaboration
-Kerem Delikoyun, Qianyu Chen, Win Sen Kuan, John Tshon Yit Soong, Matthew Edward Cove, Oliver Hayden
+Kerem Delikoyun, Qianyu Chen, Win Sen Kuan, John Tshon Yit Soong, Matthew Edward Cove, Oliver Hayden  
 https://arxiv.org/abs/2510.16080
 
 ```bash
