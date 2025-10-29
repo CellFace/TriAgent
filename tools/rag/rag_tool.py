@@ -15,6 +15,7 @@ from typing import Dict, List, Any, Optional, Union, Tuple
 from datetime import datetime
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 # Use absolute imports to avoid relative import issues
 try:
@@ -118,7 +119,15 @@ class EnhancedRAGTool(RetrievalTool):
             "per_source_M": 50,
             "per_source_N": 10,
             # Limit processing for testing/development
-            "max_articles_per_source": 0  # 0 means no limit
+            "max_articles_per_source": 0,  # 0 means no limit
+            "integrated_tools_timeout_seconds": 30,
+            # Server mode configuration
+            "server_mode": False,
+            "chroma_server_url": "http://localhost:8000",
+            "max_concurrent_requests": 32,
+            "enable_cache": True,
+            "cache_ttl": 300,
+            "redis_url": "redis://localhost:6379"
         }
         
         if config:
@@ -138,6 +147,53 @@ class EnhancedRAGTool(RetrievalTool):
         self._emb_dim = 384
         self._ingest_state_file = Path(self.config["cache_dir"]) / "ingest_state.json"
         self._ingest_state: Dict[str, float] = self._load_ingest_state()
+        
+        # Server mode components
+        self.server_mode = self.config.get("server_mode", False)
+        self.chroma_server_url = self.config.get("chroma_server_url", "http://localhost:8000")
+        self.max_concurrent_requests = self.config.get("max_concurrent_requests", 32)
+        self.chroma_client = None
+        self.cache = None
+        
+        # Initialize server mode components
+        if self.server_mode:
+            try:
+                # Handle both relative and absolute imports
+                try:
+                    from .chroma_client import AsyncChromaClient, ChromaConfig
+                    from .rag_cache import RAGCache, CacheConfig
+                except ImportError:
+                    # Fallback for when run as subprocess
+                    import sys
+                    sys.path.append(str(Path(__file__).parent))
+                    from chroma_client import AsyncChromaClient, ChromaConfig
+                    from rag_cache import RAGCache, CacheConfig
+                
+                # Initialize ChromaDB client
+                chroma_config = ChromaConfig(
+                    base_url=self.chroma_server_url,
+                    max_concurrent=self.max_concurrent_requests,
+                    timeout=30,
+                    retry_attempts=3
+                )
+                self.chroma_client = AsyncChromaClient(chroma_config)
+                
+                # Initialize cache if enabled
+                if self.config.get("enable_cache", True):
+                    cache_config = CacheConfig(
+                        redis_url=self.config.get("redis_url", "redis://localhost:6379"),
+                        default_ttl=self.config.get("cache_ttl", 300)
+                    )
+                    self.cache = RAGCache(cache_config)
+                
+                self.logger.info(f"RAG Tool initialized in server mode: {self.chroma_server_url}")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize server mode components: {e}")
+                self.server_mode = False
+                self.chroma_client = None
+                self.cache = None
+        else:
+            self.logger.info("RAG Tool initialized in local mode")
         
         # Setup directories FIRST (before initializing tools that need them)
         self._setup_directories()
@@ -172,36 +228,28 @@ class EnhancedRAGTool(RetrievalTool):
 
         # Initialize integrated tools if available and enabled (with timeout protection)
         if TOOLS_AVAILABLE and self.config.get("enable_integrated_tools", True):
+            timeout_seconds = self.config.get("integrated_tools_timeout_seconds", 30)
+            self.logger.info("Initializing integrated tools...")
+
+            # Run initialization in a background worker so we can enforce a timeout without signals
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(self._initialize_integrated_tools)
             try:
-                self.logger.info("Initializing integrated tools...")
-                
-                # Add timeout protection to prevent hanging
-                import signal
-                import time
-                
-                def timeout_handler(signum, frame):
-                    raise TimeoutError("Integrated tools initialization timed out")
-                
-                # Set a 30-second timeout
-                signal.signal(signal.SIGALRM, timeout_handler)
-                signal.alarm(30)
-                
-                try:
-                    self._initialize_integrated_tools()
-                    # Cancel the alarm
-                    signal.alarm(0)
-                except TimeoutError:
-                    self.logger.warning("Integrated tools initialization timed out, continuing without them")
-                    self.scraper_factory = None
-                    self.full_text_downloader = None
-                    # Cancel the alarm
-                    signal.alarm(0)
-                
-            except Exception as e:
-                self.logger.warning(f"Failed to initialize integrated tools: {e}")
-                # Set to None to avoid issues later
+                if timeout_seconds and timeout_seconds > 0:
+                    future.result(timeout=timeout_seconds)
+                else:
+                    future.result()
+            except FuturesTimeoutError:
+                self.logger.warning("Integrated tools initialization timed out, continuing without them")
                 self.scraper_factory = None
                 self.full_text_downloader = None
+                future.cancel()
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize integrated tools: {e}")
+                self.scraper_factory = None
+                self.full_text_downloader = None
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
         else:
             if not TOOLS_AVAILABLE:
                 self.logger.info("Integrated tools not available, setting to None")
@@ -1337,8 +1385,15 @@ class EnhancedRAGTool(RetrievalTool):
             if use_chroma:
                 print(f"🗄️ Indexing with ChromaDB for {vector_db_name}...")
                 try:
-                    collection = self._get_or_create_chroma_collection(vector_db_name)
-                    print(f"📦 ChromaDB collection '{vector_db_name}' ready")
+                    if self.server_mode and self.chroma_client:
+                        # Server mode: just ensure collection exists
+                        await self._get_or_create_chroma_collection(vector_db_name)
+                        print(f"📦 ChromaDB collection '{vector_db_name}' ready (server mode)")
+                        collection = None  # We'll use chroma_client directly
+                    else:
+                        # Local mode: get collection object
+                        collection = await self._get_or_create_chroma_collection(vector_db_name)
+                        print(f"📦 ChromaDB collection '{vector_db_name}' ready (local mode)")
                     
                     # Streamed batching: build, embed and add in chunks so file size grows incrementally
                     total_chunks = len(chunked_documents)
@@ -1397,13 +1452,29 @@ class EnhancedRAGTool(RetrievalTool):
                             continue
 
                         try:
-                            collection.add(ids=b_ids, documents=b_docs, metadatas=b_metas, embeddings=b_embs)
-                            print(f"  ✅ Batch {current_batch} added: {len(b_ids)} docs")
+                            if self.server_mode and self.chroma_client:
+                                # Server mode: use async client
+                                await self.chroma_client.add_to_collection(
+                                    vector_db_name, b_ids, b_docs, b_metas, b_embs
+                                )
+                                print(f"  ✅ Batch {current_batch} added: {len(b_ids)} docs")
+                            else:
+                                # Local mode: use collection object
+                                collection.add(ids=b_ids, documents=b_docs, metadatas=b_metas, embeddings=b_embs)
+                                print(f"  ✅ Batch {current_batch} added: {len(b_ids)} docs")
                         except Exception as e:
                             print(f"  ⚠️ Batch {current_batch} add with embeddings failed, retrying without embeddings: {e}")
                             try:
-                                collection.add(ids=b_ids, documents=b_docs, metadatas=b_metas)
-                                print(f"  ✅ Batch {current_batch} added (without embeddings): {len(b_ids)} docs")
+                                if self.server_mode and self.chroma_client:
+                                    # Server mode: use async client without embeddings
+                                    await self.chroma_client.add_to_collection(
+                                        vector_db_name, b_ids, b_docs, b_metas, []
+                                    )
+                                    print(f"  ✅ Batch {current_batch} added (without embeddings): {len(b_ids)} docs")
+                                else:
+                                    # Local mode: use collection object
+                                    collection.add(ids=b_ids, documents=b_docs, metadatas=b_metas)
+                                    print(f"  ✅ Batch {current_batch} added (without embeddings): {len(b_ids)} docs")
                             except Exception as e2:
                                 print(f"  ❌ Batch {current_batch} failed: {e2}")
                                 continue
@@ -1516,12 +1587,13 @@ class EnhancedRAGTool(RetrievalTool):
             raise
     
     async def _search_documents(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Search documents in vector database."""
+        """Search documents in vector database - server or local mode with caching"""
         try:
             query = input_data.get("query", "")
             vector_db_name = input_data.get("vector_db_name", "default_vector_db")
             max_results = input_data.get("max_results", self.config.get("max_results", 10))
             context = input_data.get("context", {})
+            
             # Optional: run websearch on-the-fly for websearch source
             if vector_db_name == "websearch" and input_data.get("auto_websearch", False):
                 try:
@@ -1532,18 +1604,174 @@ class EnhancedRAGTool(RetrievalTool):
             if not query:
                 return {"documents": [], "total_found": 0}
             
+            # Check cache first
+            if self.cache:
+                try:
+                    cached_results = await self.cache.get_cached_results(query, vector_db_name, max_results)
+                    if cached_results:
+                        self.logger.info(f"Cache hit for query: {query[:50]}...")
+                        return {
+                            "documents": cached_results,
+                            "total_found": len(cached_results),
+                            "vector_db": vector_db_name,
+                            "query": query,
+                            "cached": True,
+                            "mode": "cache"
+                        }
+                except Exception as e:
+                    self.logger.warning(f"Cache get failed: {e}")
+            
+            # Try FAISS first (more stable than ChromaDB)
+            if FAISS_AVAILABLE and str(self.config.get("vector_db_type", "chroma")).lower() in ["faiss", "both"]:
+                try:
+                    self.logger.info(f"Using FAISS for retrieval: {vector_db_name}")
+                    result = await self._search_faiss(query, vector_db_name, max_results)
+                    if result["total_found"] > 0:
+                        # Cache results
+                        if self.cache and result["documents"]:
+                            try:
+                                await self.cache.cache_results(query, vector_db_name, result["documents"])
+                            except Exception as e:
+                                self.logger.warning(f"Cache set failed: {e}")
+                        return result
+                except Exception as e:
+                    self.logger.warning(f"FAISS search failed: {e}")
+            
+            # Fallback to ChromaDB local mode (with concurrency protection)
+            if CHROMADB_AVAILABLE:
+                try:
+                    self.logger.info(f"Using ChromaDB local mode for retrieval: {vector_db_name}")
+                    result = await self._search_chroma_local(query, vector_db_name, max_results)
+                    if result["total_found"] > 0:
+                        # Cache results
+                        if self.cache and result["documents"]:
+                            try:
+                                await self.cache.cache_results(query, vector_db_name, result["documents"])
+                            except Exception as e:
+                                self.logger.warning(f"Cache set failed: {e}")
+                        return result
+                except Exception as e:
+                    self.logger.warning(f"ChromaDB local search failed: {e}")
+            
+            # If all else fails, return empty results
+            self.logger.warning(f"All retrieval methods failed for {vector_db_name}")
+            return {
+                "documents": [],
+                "total_found": 0,
+                "vector_db": vector_db_name,
+                "query": query,
+                "cached": False,
+                "mode": "failed"
+            }
+            
+            # Legacy server mode search (disabled due to concurrency issues)
+            if self.server_mode and self.chroma_client:
+                try:
+                    # For existing collections, try local mode first
+                    # This handles the case where collections are in subdirectories
+                    local_collection = self._get_or_create_chroma_collection_local(vector_db_name)
+                    if local_collection.count() > 0:
+                        # Use local mode for existing collections
+                        self.logger.info(f"Using local mode for existing collection: {vector_db_name}")
+                        qemb = await self._create_embedding(query)
+                        results = local_collection.query(
+                            query_embeddings=[qemb],
+                            n_results=max_results,
+                            include=["documents", "metadatas", "distances"]
+                        )
+                        
+                        documents = []
+                        if results.get("documents") and results["documents"][0]:
+                            for i, (doc, metadata, distance) in enumerate(zip(
+                                results["documents"][0],
+                                results["metadatas"][0],
+                                results["distances"][0]
+                            )):
+                                similarity_score = 1.0 - (float(distance) / 2.0)
+                                documents.append({
+                                    "chunk_id": f"{vector_db_name}_chunk_{i}",
+                                    "title": metadata.get("title", "Untitled"),
+                                    "content": doc,
+                                    "similarity_score": similarity_score,
+                                    "metadata": metadata,
+                                    "source": metadata.get("source", vector_db_name),
+                                    "vector_db": vector_db_name
+                                })
+                        
+                        return {
+                            "documents": documents,
+                            "total_found": len(documents),
+                            "vector_db": vector_db_name,
+                            "query": query,
+                            "cached": False,
+                            "mode": "local_fallback"
+                        }
+                    
+                    # If local collection is empty, try server mode
+                    # Ensure collection exists
+                    await self.chroma_client.create_collection(
+                        vector_db_name,
+                        metadata={"description": f"Vector DB for {vector_db_name}"}
+                    )
+                    
+                    # Create query embedding
+                    query_embedding = await self._create_embedding(query)
+                    
+                    # Query collection
+                    results = await self.chroma_client.query_collection(
+                        vector_db_name,
+                        [query_embedding],
+                        n_results=max_results
+                    )
+                    
+                    documents = []
+                    if results.get("documents") and results["documents"][0]:
+                        for i, (doc, metadata, distance) in enumerate(zip(
+                            results["documents"][0],
+                            results["metadatas"][0],
+                            results["distances"][0]
+                        )):
+                            similarity_score = 1.0 - (float(distance) / 2.0)
+                            documents.append({
+                                "chunk_id": f"{vector_db_name}_chunk_{i}",
+                                "title": metadata.get("title", "Untitled"),
+                                "content": doc,
+                                "similarity_score": similarity_score,
+                                "metadata": metadata,
+                                "source": metadata.get("source", vector_db_name),
+                                "vector_db": vector_db_name
+                            })
+                    
+                    # Cache results
+                    if self.cache and documents:
+                        await self.cache.cache_results(query, vector_db_name, max_results, documents)
+                    
+                    return {
+                        "documents": documents,
+                        "total_found": len(documents),
+                        "vector_db": vector_db_name,
+                        "query": query,
+                        "cached": False,
+                        "mode": "server"
+                    }
+                    
+                except Exception as e:
+                    self.logger.warning(f"Server mode search failed, falling back to local: {e}")
+                    # Fall through to local mode
+            
+            # Local mode search (existing implementation)
             # Initialize vector database if not exists
             if vector_db_name not in self.vector_dbs:
                 await self._initialize_vector_db(vector_db_name)
             
             vector_db = self.vector_dbs[vector_db_name]
             
-            # Try ChromaDB
+            # Try ChromaDB local
             chroma_results: List[Dict[str, Any]] = []
             use_chroma = CHROMADB_AVAILABLE and (str(self.config.get("vector_db_type", "chroma")).lower() in ["chroma", "both"]) 
             if use_chroma:
                 try:
-                    collection = self._get_or_create_chroma_collection(vector_db_name)
+                    collection = self._get_or_create_chroma_collection_local(vector_db_name)
                     # Use our own query embedding since collection has no embedding function
                     qemb = await self._create_embedding(query)
                     results = collection.query(
@@ -1632,6 +1860,10 @@ class EnhancedRAGTool(RetrievalTool):
             # Prefer FAISS, then Chroma, then legacy
             search_results = faiss_results or chroma_results or legacy_results
             
+            # Cache results
+            if self.cache and search_results:
+                await self.cache.cache_results(query, vector_db_name, max_results, search_results)
+            
             # Apply full text retrieval if enabled
             if self.config.get("enable_full_text_retrieval", False):
                 self.logger.info("📄 Applying full text retrieval to search results...")
@@ -1650,7 +1882,9 @@ class EnhancedRAGTool(RetrievalTool):
                     "total_found": len(processed_results),
                     "vector_db": vector_db_name,
                     "query": query,
-                    "context": context
+                    "context": context,
+                    "cached": False,
+                    "mode": "local"
                 }
             
             return {
@@ -1658,7 +1892,9 @@ class EnhancedRAGTool(RetrievalTool):
                 "total_found": len(search_results),
                 "vector_db": vector_db_name,
                 "query": query,
-                "context": context
+                "context": context,
+                "cached": False,
+                "mode": "local"
             }
             
         except Exception as e:
@@ -1772,7 +2008,7 @@ class EnhancedRAGTool(RetrievalTool):
                 self.logger.info(f"Initialized vector database: {db_name}")
             # Also prepare Chroma collection
             if CHROMADB_AVAILABLE:
-                _ = self._get_or_create_chroma_collection(db_name)
+                _ = await self._get_or_create_chroma_collection(db_name)
         except Exception as e:
             self.logger.error(f"Failed to initialize vector database {db_name}: {e}")
             raise
@@ -1829,7 +2065,129 @@ class EnhancedRAGTool(RetrievalTool):
             idx = {"indexed_count": 0}
         return {"status": "success", "saved": saved_path, "indexed": idx, "total_results": total}
 
-    def _get_or_create_chroma_collection(self, db_name: str):
+    async def _get_or_create_chroma_collection(self, db_name: str):
+        """Get or create collection - server mode or local mode"""
+        if self.server_mode and self.chroma_client:
+            try:
+                # Try to get existing collection
+                return await self.chroma_client.get_collection(db_name)
+            except Exception:
+                # Create if doesn't exist
+                return await self.chroma_client.create_collection(
+                    db_name, 
+                    metadata={"description": f"Vector DB for {db_name}"}
+                )
+        else:
+            # Fallback to local mode
+            return self._get_or_create_chroma_collection_local(db_name)
+
+    async def _search_faiss(self, query: str, vector_db_name: str, max_results: int = 10) -> Dict[str, Any]:
+        """Search using FAISS (more stable than ChromaDB)"""
+        try:
+            import faiss
+            import numpy as np
+            
+            # Load FAISS index
+            faiss_path = Path(self.config["vector_db_dir"]) / vector_db_name
+            index_file = faiss_path / "faiss.index"
+            meta_file = faiss_path / "faiss_meta.json"
+            
+            if not index_file.exists() or not meta_file.exists():
+                self.logger.warning(f"FAISS files not found for {vector_db_name}")
+                return {"documents": [], "total_found": 0, "vector_db": vector_db_name, "query": query, "mode": "faiss_not_found"}
+            
+            # Load index and metadata
+            index = faiss.read_index(str(index_file))
+            with open(meta_file, 'r') as f:
+                id_to_meta = json.load(f)
+            
+            # Create query embedding
+            query_embedding = await self._create_embedding(query)
+            query_vector = np.array([query_embedding], dtype=np.float32)
+            faiss.normalize_L2(query_vector)
+            
+            # Search
+            scores, indices = index.search(query_vector, min(max_results, index.ntotal))
+            
+            documents = []
+            id_list = list(id_to_meta.keys())
+            
+            for score, idx in zip(scores[0], indices[0]):
+                if int(idx) == -1:  # Invalid index
+                    break
+                    
+                if int(idx) < len(id_list):
+                    chunk_id = id_list[int(idx)]
+                    chunk_data = id_to_meta.get(chunk_id, {})
+                    similarity_score = float(score)
+                    
+                    documents.append({
+                        "chunk_id": chunk_id,
+                        "title": chunk_data.get("title", "Untitled"),
+                        "content": chunk_data.get("content", ""),
+                        "similarity_score": similarity_score,
+                        "metadata": chunk_data.get("metadata", {}),
+                        "source": chunk_data.get("metadata", {}).get("source", vector_db_name),
+                        "vector_db": vector_db_name
+                    })
+            
+            return {
+                "documents": documents,
+                "total_found": len(documents),
+                "vector_db": vector_db_name,
+                "query": query,
+                "cached": False,
+                "mode": "faiss"
+            }
+            
+        except Exception as e:
+            self.logger.warning(f"FAISS search failed: {e}")
+            return {"documents": [], "total_found": 0, "vector_db": vector_db_name, "query": query, "mode": "faiss_error"}
+    
+    async def _search_chroma_local(self, query: str, vector_db_name: str, max_results: int = 10) -> Dict[str, Any]:
+        """Search using ChromaDB local mode with concurrency protection"""
+        try:
+            collection = self._get_or_create_chroma_collection_local(vector_db_name)
+            qemb = await self._create_embedding(query)
+            results = collection.query(
+                query_embeddings=[qemb],
+                n_results=max_results,
+                include=["documents", "metadatas", "distances"]
+            )
+            
+            documents = []
+            if results.get("documents") and results["documents"][0]:
+                for i, (doc, metadata, distance) in enumerate(zip(
+                    results["documents"][0],
+                    results["metadatas"][0],
+                    results["distances"][0]
+                )):
+                    similarity_score = 1.0 - (float(distance) / 2.0)
+                    documents.append({
+                        "chunk_id": f"{vector_db_name}_chunk_{i}",
+                        "title": metadata.get("title", "Untitled"),
+                        "content": doc,
+                        "similarity_score": similarity_score,
+                        "metadata": metadata,
+                        "source": metadata.get("source", vector_db_name),
+                        "vector_db": vector_db_name
+                    })
+            
+            return {
+                "documents": documents,
+                "total_found": len(documents),
+                "vector_db": vector_db_name,
+                "query": query,
+                "cached": False,
+                "mode": "chroma_local"
+            }
+            
+        except Exception as e:
+            self.logger.warning(f"ChromaDB local search failed: {e}")
+            return {"documents": [], "total_found": 0, "vector_db": vector_db_name, "query": query, "mode": "chroma_error"}
+
+    def _get_or_create_chroma_collection_local(self, db_name: str):
+        """Original local ChromaDB implementation"""
         if not CHROMADB_AVAILABLE:
             raise RuntimeError("ChromaDB not available")
         if db_name in self.chroma_clients:

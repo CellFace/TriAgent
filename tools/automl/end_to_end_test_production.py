@@ -77,7 +77,7 @@ def test_classification_end_to_end():
         logger.info("✅ H2O cluster initialized successfully")
         
         # Load real data
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
         logger.info(f"📁 Loading data from: {data_path}")
         
         df = pd.read_csv(data_path)
@@ -85,7 +85,7 @@ def test_classification_end_to_end():
         
         # Configure for production-like testing
         config = EnhancedAutoMLConfig(
-            base_output_dir="/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl",
+            base_output_dir="str(Path(__file__).parent.parent.parent / "data" / "automl")",
             time_budget=600,  # 10 minutes for comprehensive testing
             max_models=10,     # Reasonable number for testing
             scale_mode="standard"
@@ -155,7 +155,7 @@ def test_regression_end_to_end():
         logger.info("✅ Fresh H2O cluster ready")
         
         # Load real data
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
         logger.info(f"📁 Loading data from: {data_path}")
         
         df = pd.read_csv(data_path)
@@ -163,7 +163,7 @@ def test_regression_end_to_end():
         
         # Configure for production-like testing
         config = EnhancedAutoMLConfig(
-            base_output_dir="/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl",
+            base_output_dir="str(Path(__file__).parent.parent.parent / "data" / "automl")",
             time_budget=600,  # 10 minutes for comprehensive testing
             max_models=10,     # Reasonable number for testing
             scale_mode="standard"

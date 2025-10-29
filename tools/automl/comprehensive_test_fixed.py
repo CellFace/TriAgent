@@ -58,7 +58,7 @@ def test_data_preprocessing():
         preprocessor = EnhancedDataPreprocessor(config)
         
         # Test data path
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
         
         if not os.path.exists(data_path):
             logger.error(f"❌ Data file not found: {data_path}")

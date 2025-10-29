@@ -36,7 +36,7 @@ def create_full_production_config():
     logger.info("🔧 Creating full production configuration...")
     
     config = EnhancedAutoMLConfig(
-        output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl',
+        output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")',
         
         # Extended time and model limits for thorough testing
         time_budget_secs=3600,  # 1 hour for comprehensive training
@@ -95,7 +95,7 @@ def analyze_original_data():
     
     logger.info("📊 Analyzing original data...")
     
-    data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+    data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
     
     try:
         df = pd.read_csv(data_path)
@@ -178,7 +178,7 @@ def prepare_balanced_data(df, target_col, classes_to_remove):
     df_filtered[target_col] = df_filtered[target_col].map(class_mapping)
     
     # Save filtered data
-    output_dir = '/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+    output_dir = 'str(Path(__file__).parent.parent.parent / "data" / "automl")'
     os.makedirs(output_dir, exist_ok=True)
     filtered_data_path = os.path.join(output_dir, 'full_production_balanced_data.csv')
     df_filtered.to_csv(filtered_data_path, index=False)
@@ -318,7 +318,7 @@ def investigate_comprehensive_results():
     logger.info("🔍 COMPREHENSIVE RESULTS INVESTIGATION")
     logger.info("=" * 80)
     
-    base_dir = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl"
+    base_dir = "str(Path(__file__).parent.parent.parent / "data" / "automl")"
     
     if not os.path.exists(base_dir):
         logger.error(f"❌ Base directory not found: {base_dir}")

@@ -36,8 +36,8 @@ def run_integration_test():
     try:
         # Test configuration
         config = {
-            'base_output_dir': '/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl',
-            'data_path': '/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv',
+            'base_output_dir': 'str(Path(__file__).parent.parent.parent / "data" / "automl")',
+            'data_path': 'str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")',
             'target_column': 'infection_type',
             'task_type': 'auto',
             'time_budget_secs': 600,  # 10 minutes

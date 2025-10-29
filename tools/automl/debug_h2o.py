@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pathlib import Path
 import h2o
 import pandas as pd
 
@@ -6,7 +7,7 @@ import pandas as pd
 h2o.init()
 
 # Load data
-data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl/full_production_balanced_data.csv"
+data_path = "str(Path(__file__).parent.parent.parent / "data" / "automl")/full_production_balanced_data.csv"
 data = pd.read_csv(data_path)
 
 # Convert to H2O frame

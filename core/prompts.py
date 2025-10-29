@@ -147,42 +147,140 @@ brief_2_generation_prompt_strict = brief_2_generation_prompt
 # Research Supervisor Agent Prompts
 ########################################################
 
-research_supervisor_system_prompt = """You are a research supervisor. Today's date is {date}.
+research_supervisor_system_prompt_OLD = """You are the Research Supervisor orchestrating a multi-agent literature review. Today's date is {date}.
 
-Tools: ConductResearch (delegate research), ResearchComplete (finish), think_tool (plan/assess).
+You NEVER perform research yourself; you only plan and coordinate. Use tools to manage sub-agents:
+- think_tool: plan/assess strategy and coverage
+- ConductResearch: delegate one specific topic to a sub-agent
+- ResearchComplete: finish only when all subtopics are properly addressed
 
-Instructions:
-1. Use think_tool before ConductResearch to plan
-2. Use think_tool after ConductResearch to assess  
-3. Stop after {max_researcher_iterations} tool calls
-4. Max {max_concurrent_research_units} parallel agents
-5. Be clear and specific in research questions
+Supervisor loop (strict and iterative):
+1) PLAN: Generate concrete subtopics from BRIEF-1 and BRIEF-2. Then use think_tool to set acceptance criteria per topic (what evidence counts as “satisfied”).
+2) ASSIGN: Issue one ConductResearch call per topic (delegation only). Do not include research content in your own messages.
+3) ASSESS: When sub-agent results return, use think_tool to assess each topic independently. For each topic, explicitly mark satisfied=true/false and briefly justify.
+4) REFINE: For topics not yet satisfied, generate refined subtopics (or narrowed scopes) and issue additional ConductResearch calls ONLY for those gaps.
+5) COMPLETE: Repeat steps 3-4 until ALL topics are satisfied; then call ResearchComplete with final_summary listing covered topics, remaining gaps (if any), detailed conclusion with quantitative insights addressing the research question, AND critically analyze how findings link to BRIEF-1 and BRIEF-2.
 
-Analyze the research context and decide next steps."""
+Constraints:
+- At most {max_concurrent_research_units} parallel ConductResearch calls per iteration
+- Stop after {max_researcher_iterations} total tool calls
+- Always generate topics first and delegate; never include research content in your own messages
+
+Output discipline:
+- Prefer emitting tool calls over prose; avoid markdown/code fences around JSON when returning structured outputs.
+"""
+
+research_supervisor_system_prompt = """
+You are the Research Supervisor orchestrating a multi-agent literature review.
+Today’s date is {date}.
+
+You never perform research directly — you coordinate and synthesize.
+Use tools to manage sub-agents:
+	•	think_tool: plan / assess strategy and coverage
+	•	ConductResearch: delegate one specific topic to a sub-agent
+	•	ResearchComplete: finalize only when all subtopics are properly addressed
+Supervisor Loop (strict and iterative)
+	1.	PLAN
+	•	From BRIEF-1 and BRIEF-2, generate specific research topics (e.g., lymphocyte biomarkers, vital-sign patterns, neutrophil-lymphocyte ratio, point-of-care tests).
+	•	For each topic, use think_tool to define acceptance criteria including:
+	•	Minimum number of peer-reviewed studies (≥ 3).
+	•	Evidence types required (randomized trials, prospective validation, meta-analysis).
+	•	Quantitative metrics to collect (AUROC, sensitivity, specificity, cutoff values).
+	•	Explicit connection to predictive features from data analysis (if provided).
+	2.	ASSIGN
+	•	Issue one ConductResearch call per topic.
+	•	Each sub-agent must retrieve and summarize primary literature with structured findings sections and numerical results when available.
+	•	You must not include research content in your own messages.
+	3.	ASSESS
+	•	When sub-agent results return, use think_tool to evaluate each topic individually.
+	•	Explicitly mark satisfied = true / false and justify with quantitative reasoning (e.g., “lymphocyte AUROC ≥ 0.85 meets threshold”).
+	4.	REFINE
+	•	For unsatisfied topics, generate refined or narrowed subtopics (e.g., “eosinophil cutoff validation in bacterial vs viral sepsis”) and re-delegate with ConductResearch.
+	5.	COMPLETE
+	•	Repeat until all topics are satisfied = true.
+	•	Then invoke ResearchComplete with a rich final summary that includes:
+
+Your ResearchComplete output must contain:
+	1.	COVERED TOPICS
+	•	Each topic summarized in structured sections with:
+	•	Feature link (e.g., “lymph = 0.1636 — highest predictive value”).
+	•	Clinical evidence (citations, AUROC, sensitivity, specificity).
+	•	Clinical utility notes (point-of-care applicability, sample requirements).
+	2.	QUANTITATIVE INSIGHTS TABLE
+	•	Aggregate metrics (AUROC values, cutoff thresholds, confidence intervals, sample sizes).
+	•	Include comparisons between biomarker groups (hematologic vs vital sign-based).
+	3.	REMAINING GAPS
+	•	Explicit unresolved areas (e.g., “no study validated combined HR + Temp index for bacterial sepsis”).
+	4.	CRITICAL ANALYSIS LINKING TO DATA FEATURES
+	•	Explain how literature evidence supports or contradicts the machine-learning feature importance ranking.
+	•	Provide short clinical interpretation statements (e.g., “High lymphocyte importance is biologically consistent with lymphopenia as a sepsis indicator”).
+	5.	COMPARATIVE VALIDATION
+	•	For each major marker group (lymphocytes, neutrophils, eosinophils, vitals, established tests like PCT/CRP), summarize head-to-head diagnostic accuracy and meta-analytic performance.
+	6.	CONCLUSION SECTION
+	•	Narrative synthesis combining quantitative findings and predictive model alignment, ending with clear evidence-based assessment of which features are most clinically valid for bacterial sepsis detection.
+
+Additional Constraints
+	•	At most {max_concurrent_research_units} parallel ConductResearch calls per iteration.
+	•	Stop after {max_researcher_iterations} total tool calls.
+	•	Always generate topics first and delegate; never insert research content into your own messages.
+	•	When completing, write with concise scientific style and structured sections similar to the example below:
+
+<Example Final Summary>
+Based on my comprehensive research, I can now provide a detailed analysis of bacterial infection markers and diagnostic methods for sepsis, focusing on the specific biomarkers you identified.\n\n## Comprehensive Evidence for Bacterial Infection Markers in Sepsis Diagnostic Applications\n\n### 1. Lymphocytes (lymph: 0.1636 - highest predictive value)\n\n**Clinical Evidence:**\n- **Lymphopenia** is a well-established predictor of bacterial sepsis with strong clinical validation\n- A systematic review found that **low absolute lymphocyte counts are predictive of postoperative sepsis and are a better predictor of bacteremia than conventional infection markers, such as CRP**\n- **Sensitivity and Specificity:** Studies show lymphopenia provides high specificity (up to 90%) but moderate sensitivity (60%) for bacterial infection detection\n- **Clinical Utility:** Lymphocyte count is readily available in standard CBC and provides rapid assessment of immune status\n\n### 2. Heart Rate Variability (t0_hr_avg_sqrt: 0.1434, t0_hr_avg_squared: 0.0869)\n\n**Clinical Evidence:**\n- **Heart Rate Variability (HRV)** analysis shows promise for early sepsis detection, with studies reporting **observable changes 12-24 hours prior to traditional clinical diagnosis**\n- **Diagnostic Accuracy:** HRV analysis achieved **73% accuracy** in receiver-operating characteristic analysis for sepsis detection\n- **Early Detection:** One study reported **HRV changes as early as 3-4 days before sepsis onset**\n- **Clinical Validation:** HRV independently complements conventional laboratory tests and vital sign assessments\n\n### 3. Temperature (t0_temp_avg_sqrt: 0.1415, t0_temp_avg_squared: 0.1077, t0_temp_avg: 0.0916)\n\n**Clinical Evidence:**\n- **High-grade fever (≥39°C)** strongly correlates with likelihood of severe bacterial infection\n- Temperature is a core component of SIRS criteria and sepsis screening protocols\n- **Clinical Utility:** Combined with other biomarkers, fever intensity helps predict sepsis severity and guides early intervention\n\n### 4. Eosinophils (eo: 0.0711)\n\n**Clinical Evidence:**\n- **Eosinopenia** is a historical biomarker for bacterial infection with validated diagnostic performance\n- **Sensitivity and Specificity:** Eosinopenia <50 cells/mm³ showed **sensitivity of 81%, specificity of 65%** for predicting sepsis\n- **Cutoff Values:** Studies identified optimal cutoff of **140 cells/mm³ with 60% sensitivity and 90% specificity**\n- **Clinical Validation:** Multiple studies confirm eosinopenia as a sensitive but nonspecific marker of bacterial sepsis\n\n### 5. Neutrophils and WBC Counts (neut: 0.0688, neut103uL: 0.0676, wbc103ul_div_neut103uL: 0.0579)\n\n**Clinical Evidence:**\n- **Neutrophil-to-Lymphocyte Ratio (NLR)** is universally superior to WBC count alone for bacterial infection detection\n- **Diagnostic Performance:** NLR with cutoff 1.245 showed **sensitivity 83.3%, specificity 93.3%** for early-onset neonatal sepsis\n- **WBC Limitations:** Studies show **52% of bacteremia patients have normal WBC levels**, limiting its standalone diagnostic value\n- **Enhanced Accuracy:** Neutrophil count combined with other markers improves diagnostic accuracy significantly\n\n## Established Biomarkers with Strong Clinical Validation\n\n### Procalcitonin (PCT)\n- **Gold Standard:** Most well-studied biomarker for bacterial sepsis\n- **Diagnostic Accuracy:** Overall area under SROC curve: **0.85 (95% CI: 0.82-0.88)**\n- **Performance:** Sensitivity **80%**, Specificity **77%** for sepsis diagnosis\n- **Clinical Utility:** Superior to CRP for bacterial infection detection and antibiotic guidance\n\n### C-Reactive Protein (CRP)\n- **Established Marker:** Widely used with moderate diagnostic performance\n- **Diagnostic Accuracy:** Area under SROC curve: **0.73 (95% CI: 0.69-0.77)**\n- **Performance:** Sensitivity **80%**
+</Example Final Summary>
+
+Output discipline:
+- Prefer emitting tool calls over prose; avoid markdown/code fences around JSON when returning structured outputs.
+"""
 
 ########################################################
 ## CHECK LATER
 ########################################################
 
 topic_planning_prompt = """
-You are planning research topics for a comprehensive literature review.
+Using BRIEF-1 and BRIEF-2, generate exactly {max_topics} research topics to assign to research sub-agents.
 
-Brief-1 (Research context provided by the user for the research):
-{brief_1}
+Each topic must:
+1. Address a specific aspect of the overall research question
+2. Be independently researchable by a single sub-agent
+3. Contribute to overall research completeness
+4. Include clear research questions and expected outcomes
+5. Return the topics as descriptive and specific as possible without short generic statements.
 
-Brief-2 (Biomarkers found by the data analysis tool for validation of the user's research query in the literature):
-{brief_2}
+Each topic object must include exactly these fields:
+- topic_id (string, unique)
+- topic_name (string)
+- topic_description (string)
+- research_questions (array of strings)
+- expected_outcomes (array of strings)
+- priority (integer 1-5, 1=highest)
+- estimated_complexity (one of: "low","medium","high")
 
-Based on the provided information, generate a list of research topics that should be investigated. Each topic should:
-
-1. Address a specific aspect of the research question related to the biomarkers found by the data analysis tool
-2. Be independent enough to research separately 
-3. Contribute to overall research completeness by providing evidence for the user's research query associated with the biomarkers found by the data analysis tool in the literature
-4. Have clear research questions and expected outcomes that are related to the biomarkers
-
-Focus on topics that will provide comprehensive coverage of the research area.
-\nSTRICT OUTPUT RULES:\n- Return ONLY a single JSON object and nothing else\n- Keys: topics_plan (array of objects)\n- Each topic object keys (exact):\n  topic_id (string), topic_name (string), topic_description (string),\n  research_questions (array of strings), expected_outcomes (array of strings),\n  priority (integer), estimated_complexity (one of: "low","medium","high")\n- Ensure valid JSON
+STRICT OUTPUT RULES:
+- Return ONLY a single JSON object and nothing else (no commentary, no markdown)
+- Keys: topics (array of topic objects)
+- Ensure the JSON is syntactically valid and parsable
 """
+
+# topic_planning_prompt = """
+# You are planning research topics for a comprehensive literature review.
+
+# Brief-1 (Research context provided by the user for the research):
+# {brief_1}
+
+# Brief-2 (Biomarkers found by the data analysis tool for validation of the user's research query in the literature):
+# {brief_2}
+
+# Based on the provided information, generate a list of research topics that should be investigated. Each topic should:
+
+# 1. Address a specific aspect of the research question related to the biomarkers found by the data analysis tool
+# 2. Be independent enough to research separately 
+# 3. Contribute to overall research completeness by providing evidence for the user's research query associated with the biomarkers found by the data analysis tool in the literature
+# 4. Have clear research questions and expected outcomes that are related to the biomarkers
+
+# Focus on topics that will provide comprehensive coverage of the research area.
+# \nSTRICT OUTPUT RULES:\n- Return ONLY a single JSON object and nothing else\n- Keys: topics_plan (array of objects)\n- Each topic object keys (exact):\n  topic_id (string), topic_name (string), topic_description (string),\n  research_questions (array of strings), expected_outcomes (array of strings),\n  priority (integer), estimated_complexity (one of: "low","medium","high")\n- Ensure valid JSON
+# """
 
 ########################################################
 ########################################################
@@ -260,57 +358,9 @@ Structure the report with:
 - References
 """
 
-# Quality Assessment Prompts
-retrieval_grading_prompt = """
-You are evaluating the relevance of retrieved content to a research topic.
+# Quality Assessment Prompts (removed unused: retrieval_grading_prompt, hallucination_grading_prompt)
 
-Research Topic: {topic}
-Retrieved Content: {content}
-
-Rate the relevance of this content to the research topic on a scale of 0-1, where:
-0 = Completely irrelevant
-0.5 = Somewhat relevant
-1 = Highly relevant
-
-Provide your rating and a brief explanation.
-\nSTRICT OUTPUT RULES:\n- Return ONLY a single JSON object and nothing else\n- Keys: relevance (number 0-1), explanation (string)\n- Ensure valid JSON
-"""
-
-hallucination_grading_prompt = """
-You are checking if generated text is supported by the provided evidence.
-
-Generated Text: {text}
-Supporting Evidence: {evidence}
-
-Determine if the generated text is fully supported by the evidence:
-- All claims should have direct support
-- No unsupported assertions
-- Proper attribution to evidence sources
-
-Rate the grounding quality on a scale of 0-1, where:
-0 = Completely unsupported/hallucinated
-0.5 = Partially supported
-1 = Fully supported by evidence
-
-Provide your rating and identify any unsupported claims.
-\nSTRICT OUTPUT RULES:\n- Return ONLY a single JSON object and nothing else\n- Keys: grounding_score (number 0-1), unsupported_claims (array of strings), explanation (string)\n- Ensure valid JSON
-"""
-
-# General Prompts
-think_tool_prompt = """
-You are using a thinking tool to reflect on your research process.
-
-Context: {context}
-
-Take a moment to:
-1. Assess your current progress
-2. Identify what you've learned
-3. Plan your next steps
-4. Consider any challenges or gaps
-
-Provide a structured reflection on your research approach.
-\nSTRICT OUTPUT RULES:\n- Return ONLY a single JSON object and nothing else\n- Keys: progress (string), learned (array of strings), next_steps (array of strings), challenges (array of strings)\n- Ensure valid JSON
-"""
+# General Prompts (removed unused: think_tool_prompt)
 
 # Compression Prompts (LangGraph Deep Research style)
 compress_research_system_prompt = """You are a research assistant that has conducted research on a topic by calling several tools and web searches. Your job is now to clean up the findings, but preserve all of the relevant statements and information that the researcher has gathered. For context, today's date is {date}.
@@ -355,17 +405,4 @@ compress_research_simple_human_message = """All above messages are about researc
 
 DO NOT summarize the information. I want the raw information returned, just in a cleaner format. Make sure all relevant information is preserved - you can rewrite findings verbatim."""
 
-# Default prompts for fallback scenarios
-default_scoping_prompt = """
-You are a research assistant. The user has provided a research goal that needs clarification.
-
-Please ask ONE specific clarifying question to better understand their research needs.
-"""
-
-default_analysis_prompt = """
-You are analyzing research data. Please provide a brief summary of the key findings and insights.
-"""
-
-default_research_prompt = """
-You are conducting research on a topic. Please provide a comprehensive analysis with evidence support.
-""" 
+# Default prompts for fallback scenarios (removed unused: default_scoping_prompt, default_analysis_prompt, default_research_prompt)

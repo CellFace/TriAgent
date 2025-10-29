@@ -3,6 +3,7 @@
 Debug script to inspect H2O leaderboard columns and metrics
 """
 
+from pathlib import Path
 import h2o
 import pandas as pd
 import os
@@ -11,7 +12,7 @@ import os
 h2o.init()
 
 # Load data
-data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
 data = pd.read_csv(data_path)
 
 # Convert to H2O frame

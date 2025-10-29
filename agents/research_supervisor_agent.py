@@ -3,6 +3,7 @@ import uuid
 import boto3
 from botocore.exceptions import ClientError
 from typing import Dict, Any, List, Optional, Literal
+import json
 from typing_extensions import TypedDict
 import re # Added for new_code
 
@@ -16,14 +17,24 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field, ValidationError
 
 from .base_agent import BaseAgent, AgentConfig
-from core.configuration import load_configuration
-from .research_sub_agent import ResearchSubAgent
-from graph.state import ResearchSupervisorState, TopicPlan, ResearchFinding
-from core import research_supervisor_system_prompt, topic_planning_prompt, get_today_str, get_timestamp, think_tool
-from graph.state import ConductResearch, ResearchComplete
+try:
+    from ..core.configuration import load_configuration
+    from ..core.prompts import topic_planning_prompt
+    from .research_sub_agent import ResearchSubAgent
+    from ..graph.state import ResearchSupervisorState, TopicPlan, ResearchFinding
+    from ..core import research_supervisor_system_prompt, topic_planning_prompt, get_today_str, get_timestamp, think_tool
+    from ..graph.state import ConductResearch, ResearchComplete
+    from ..utils.llm_config import get_llm, list_models
+except ImportError:
+    from core.configuration import load_configuration
+    from core.prompts import topic_planning_prompt
+    from agents.research_sub_agent import ResearchSubAgent
+    from graph.state import ResearchSupervisorState, TopicPlan, ResearchFinding
+    from core import research_supervisor_system_prompt, topic_planning_prompt, get_today_str, get_timestamp, think_tool
+    from graph.state import ConductResearch, ResearchComplete
+    from utils.llm_config import get_llm, list_models
 
 # Unified LLM access (Bedrock/OpenAI) via structured config
-from utils.llm_config import get_llm, list_models
 
 
 class ResearchTopic(BaseModel):
@@ -85,6 +96,8 @@ class ResearchSupervisorAgent(BaseAgent):
         self.completed_topics: List[str] = []
         self.research_findings: List[Dict[str, Any]] = []
         self.evidence_store: List[Dict[str, Any]] = []
+        # Cross-subagent URL history to reduce overlap
+        self.global_seen_urls: set = set()
         
         # Configuration (centralized)
         self.configuration = load_configuration()
@@ -204,23 +217,26 @@ class ResearchSupervisorAgent(BaseAgent):
         if len(research_brief_text) > 300:
             research_brief_text = research_brief_text[:300] + "..."
         
+        planning_instructions = topic_planning_prompt.format(max_topics=self.max_concurrent_agents)
         context_message = f"""
 Research Context:
-Brief-1: {brief_1_text}
-Brief-2: {brief_2_text}
-Research Brief: {research_brief_text}
+BRIEF-1 (Research context provided by the user for the research):
+{brief_1_text}
 
-Please analyze this research context and decide on the next steps.
+BRIEF-2 (Biomarkers found by the data analysis tool for validation of the user's research query in the literature):
+{brief_2_text}
+
+{planning_instructions}
 """
         
         # Create proper message structure (LLM will propose topics via tool calls)
         messages = [SystemMessage(content=system_message)]
         
-        # Add context as a human message
-        if context_message.strip():
+        # Add context as a human message only on first iteration to avoid breaking tool_use -> tool_result adjacency
+        if context_message.strip() and not supervisor_messages:
             messages.append(HumanMessage(content=context_message))
         
-        # Add any existing supervisor messages
+        # Add any existing supervisor messages in order to preserve tool_use -> tool_result adjacency
         if supervisor_messages:
             messages.extend(supervisor_messages)
 
@@ -246,11 +262,23 @@ Please analyze this research context and decide on the next steps.
 
         print(f"DEBUG: _supervisor_node updating state with {len([response])} messages")
         print(f"DEBUG: Current research_iterations: {state.get('research_iterations', 0)}")
+        # Ensure topics_plan exists up front for robust supervision
+        planned_topics = state.get("topics_plan", []) or []
+        try:
+            if not planned_topics:
+                topics_models = await self.generate_research_topics(brief_1=brief_1, brief_2=brief_2)
+                # Convert Pydantic models to plain dicts
+                planned_topics = [t.dict() if hasattr(t, 'dict') else dict(t) for t in (topics_models or [])]
+        except Exception as _e:
+            # Leave planned_topics as-is on failure
+            pass
+
         return Command(
             goto="supervisor_tools",
             update={
                 "supervisor_messages": [response],
-                "research_iterations": state.get("research_iterations", 0) + 1
+                "research_iterations": state.get("research_iterations", 0) + 1,
+                "topics_plan": planned_topics,
             }
         )
     
@@ -287,6 +315,8 @@ Please analyze this research context and decide on the next steps.
 
         # Initialize variables for single return pattern
         tool_messages = []
+        intervention_messages: List[BaseMessage] = []  # guidance messages to drive tool-call compliance
+        had_real_tool_calls = False  # Whether we are responding to actual LLM-declared tool calls
         all_raw_notes = []
         next_step = "supervisor"  # Default next step
         should_end = False
@@ -317,30 +347,92 @@ Please analyze this research context and decide on the next steps.
         
         print(f"DEBUG: Exit criteria - exceeded_iterations: {exceeded_iterations}, no_tool_calls: {no_tool_calls}, research_complete: {research_complete}, only_think_tool: {only_think_tool}")
         
-        # Handle ResearchComplete tool call immediately
+        # Gate ResearchComplete: require at least one topic (proxy for ≥1 ConductResearch run)
         if research_complete:
-            print("DEBUG: ResearchComplete tool called, ending workflow")
-            should_end = True
-            next_step = "__end__"
-            
-            # Create ToolMessage to close out the ResearchComplete call
-            tool_messages = []
-            for tool_call in most_recent_message.tool_calls:
-                if tool_call["name"] == "ResearchComplete":
-                    tool_result = tool_call["args"].get("completion_summary", "Research completed successfully.")
-                    tool_message = ToolMessage(
-                        content=tool_result,
-                        tool_call_id=tool_call["id"]
-                    )
-                    tool_messages.append(tool_message)
-            
-            # Combine existing messages with tool messages for proper validation
-            all_messages = supervisor_messages + tool_messages
-            return {
-                "supervisor_messages": all_messages,
-                "notes": self._get_notes_from_tool_calls(all_messages),
-                "research_brief": state.get("research_brief", "")
-            }
+            topics_plan = state.get("topics_plan", []) or []
+            has_min_topics = isinstance(topics_plan, list) and len(topics_plan) >= 1
+            if not has_min_topics:
+                print("DEBUG: ResearchComplete blocked: no topics generated and no sub-agent research executed yet")
+                # Send a tool observation back instructing the model to generate topics and run ConductResearch
+                for tool_call in most_recent_message.tool_calls:
+                    if tool_call["name"] == "ResearchComplete":
+                        gate_msg = (
+                            f"Cannot complete: no topics generated. Generate exactly {self.max_concurrent_agents} topics "
+                            "and call ConductResearch for each (or at least one) before completing."
+                        )
+                        tool_messages.append(
+                            ToolMessage(
+                                content=gate_msg,
+                                tool_call_id=tool_call["id"],
+                            )
+                        )
+                        # Persist attempted completion summary for artifact visibility
+                        try:
+                            state["research_complete_attempt"] = {
+                                "tool_call_id": tool_call.get("id"),
+                                "completion_summary": tool_call.get("args", {}).get("completion_summary", ""),
+                                "blocked": True,
+                                "reason": "no topics generated and no sub-agent research executed yet",
+                            }
+                        except Exception:
+                            pass
+                # Do NOT end; continue processing other tool calls (e.g., ConductResearch) below
+            else:
+                print("DEBUG: ResearchComplete tool called, ending workflow")
+                should_end = True
+                next_step = "__end__"
+                
+                # Create ToolMessage to close out the ResearchComplete call
+                tool_messages = []
+                final_summary_text = ""
+                for tool_call in most_recent_message.tool_calls:
+                    if tool_call["name"] == "ResearchComplete":
+                        tool_result = tool_call["args"].get("completion_summary", "Research completed successfully.")
+                        tool_message = ToolMessage(
+                            content=tool_result,
+                            tool_call_id=tool_call["id"]
+                        )
+                        tool_messages.append(tool_message)
+                        final_summary_text = tool_result
+                if final_summary_text:
+                    state["final_summary"] = final_summary_text
+                
+                # Combine existing messages with tool messages for proper validation
+                all_messages = supervisor_messages + tool_messages
+                # Build tool trace and serialized messages
+                tool_trace = []
+                try:
+                    for tm in tool_messages:
+                        tool_trace.append({
+                            "type": getattr(tm, "name", "tool"),
+                            "tool_call_id": getattr(tm, "tool_call_id", None),
+                            "content": getattr(tm, "content", ""),
+                        })
+                except Exception:
+                    pass
+                messages_serialized = []
+                try:
+                    for m in all_messages:
+                        if isinstance(m, ToolMessage):
+                            messages_serialized.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+                        elif isinstance(m, AIMessage):
+                            messages_serialized.append({"role": "ai", "content": m.content, "tool_calls": getattr(m, "tool_calls", [])})
+                        elif isinstance(m, HumanMessage):
+                            messages_serialized.append({"role": "human", "content": m.content})
+                        elif isinstance(m, SystemMessage):
+                            messages_serialized.append({"role": "system", "content": m.content})
+                        else:
+                            messages_serialized.append({"role": "other", "content": getattr(m, "content", "")})
+                except Exception:
+                    pass
+                return {
+                    "supervisor_messages": all_messages,
+                    "notes": self._get_notes_from_tool_calls(all_messages),
+                    "research_brief": state.get("research_brief", ""),
+                    "tool_trace": tool_trace,
+                    "final_summary": state.get("final_summary", ""),
+                    "supervisor_messages_serialized": messages_serialized,
+                }
         
         # Force end if only think_tool is being called repeatedly
         if only_think_tool and research_iterations > 1:
@@ -368,9 +460,93 @@ Please analyze this research context and decide on the next steps.
         
         # Do NOT fabricate tool results. We only end early on think_tool loops.
 
-        if exceeded_iterations or no_tool_calls:
+        # If we've exceeded iterations, end regardless (emit synthetic completion summary)
+        if exceeded_iterations:
             should_end = True
             next_step = "__end__"
+            try:
+                planned_names = ", ".join([str(t.get("topic_name", t.get("topic_id", ""))) for t in (state.get("topics_plan") or [])])
+            except Exception:
+                planned_names = ""
+            final_summary_text = (
+                f"Research concluded due to reaching iteration limit ({research_iterations}). "
+                f"Completed topics: {len(state.get('completed_topics', []))}. "
+                f"Topics planned: {planned_names}"
+            )
+            state["final_summary"] = final_summary_text
+            # Do not emit synthetic ToolMessage here; summary will be included in state/tool_trace only
+
+        # If there are no tool calls but we already have topics, proactively run sub-agents for pending topics
+        elif no_tool_calls:
+            topics_plan = state.get("topics_plan", []) or []
+            # Do not emit synthetic ToolMessages; rely on guidance HumanMessage below
+
+            # Attempt to parse topics from the most recent AI message content if provided as JSON/text
+            try:
+                if not topics_plan and hasattr(most_recent_message, "content"):
+                    content = most_recent_message.content
+                    if isinstance(content, str) and content.strip():
+                        try:
+                            parsed = json.loads(content)
+                            candidates = []
+                            if isinstance(parsed, dict):
+                                candidates = parsed.get("topics") or parsed.get("topics_plan") or []
+                            elif isinstance(parsed, list):
+                                candidates = parsed
+                            if isinstance(candidates, list) and candidates:
+                                normalized = []
+                                for idx, item in enumerate(candidates):
+                                    if isinstance(item, str):
+                                        name = item.strip()
+                                        if not name:
+                                            continue
+                                        normalized.append({
+                                            "topic_id": f"topic_{idx+1}",
+                                            "topic_name": name[:200],
+                                            "topic_description": f"Research on {name[:180]}",
+                                            "research_questions": [f"What are the key aspects of {name[:120]}?"],
+                                            "expected_outcomes": [f"Understanding of {name[:120]}"],
+                                            "priority": min(idx+1, 5),
+                                            "estimated_complexity": "medium",
+                                        })
+                                    elif isinstance(item, dict):
+                                        normalized.append({
+                                            "topic_id": str(item.get("topic_id") or item.get("id") or f"topic_{idx+1}"),
+                                            "topic_name": item.get("topic_name") or item.get("name") or item.get("title") or f"Research Topic {idx+1}",
+                                            "topic_description": item.get("topic_description") or item.get("description") or "Research on the specified topic",
+                                            "research_questions": item.get("research_questions") or item.get("questions") or ["What are the key aspects of this topic?"],
+                                            "expected_outcomes": item.get("expected_outcomes") or item.get("outcomes") or ["Understanding of the topic area"],
+                                            "priority": int(item.get("priority") or 3),
+                                            "estimated_complexity": item.get("estimated_complexity") or item.get("complexity") or "medium",
+                                        })
+                                topics_plan = normalized[: self.max_concurrent_agents]
+                                state["topics_plan"] = topics_plan
+                                print(f"DEBUG: Parsed {len(topics_plan)} topics from AI content")
+                        except Exception:
+                            # Non-JSON content; ignore
+                            pass
+            except Exception as e:
+                self.logger.warning(f"Failed to parse topics from AI content: {e}")
+            completed_ids = set(str(tid) for tid in state.get("completed_topics", []))
+            pending_topics = [t for t in topics_plan if str(t.get("topic_id")) not in completed_ids]
+
+            # Enforce tool-call compliance: instruct model to call ConductResearch, do not run sub-agents programmatically
+            pending_names = ", ".join([
+                str(t.get("topic_name") or t.get("name") or t.get("topic_description", ""))[:200]
+                for t in pending_topics[: self.max_concurrent_agents]
+            ])
+            guidance = (
+                "Please EMIT tool calls now. For each pending topic, call ConductResearch with args: "
+                "{\"research_topic\": <topic_name>, \"research_context\": {\"brief_1\": ..., \"brief_2\": ...}}. "
+                f"Pending topics: {pending_names}. Do not return prose or JSON; only tool calls."
+            )
+            try:
+                intervention_messages.append(HumanMessage(content=guidance))
+            except Exception:
+                pass
+            # Continue loop and let the LLM issue tool calls next iteration
+            should_end = False
+            next_step = "supervisor"
 
         else:
             # Execute ALL tool calls before deciding next step
@@ -421,8 +597,7 @@ Please analyze this research context and decide on the next steps.
 
                     # Launch parallel research agents only for allowed calls
                     coros = [
-                        self._execute_research_topic(tool_call["args"].get("research_topic", ""))
-                        for tool_call in allowed
+                        self._execute_research_topic(tool_call["args"]) for tool_call in allowed
                     ]
 
                     tool_results = await asyncio.gather(*coros)
@@ -436,6 +611,24 @@ Please analyze this research context and decide on the next steps.
                                 tool_call_id=tool_call["id"],
                             )
                         )
+
+                    # Persist topics into state.topics_plan when ConductResearch is observed
+                    # Create minimal structured topics if none exist
+                    existing_topics = state.get("topics_plan", []) or []
+                    new_topics = []
+                    for tool_call in allowed:
+                        topic_name = tool_call.get("args", {}).get("research_topic")
+                        if isinstance(topic_name, str) and topic_name.strip():
+                            new_topics.append({
+                                "topic_id": f"topic_{len(existing_topics) + len(new_topics) + 1}",
+                                "topic_name": topic_name.strip(),
+                                "topic_description": topic_name.strip(),
+                                "research_questions": [],
+                                "expected_outcomes": [],
+                                "priority": 3,
+                                "estimated_complexity": "medium",
+                            })
+                    state["topics_plan"] = existing_topics + new_topics
 
                     # Add overflow notices
                     for overflow_call in overflow:
@@ -455,9 +648,21 @@ Please analyze this research context and decide on the next steps.
                         "\n".join(result.get("raw_notes", [])) for result in tool_results
                     ]
 
-                    # Heuristic stop: end after first batch of research results to avoid infinite loops
-                    should_end = True
-                    next_step = "__end__"
+                    # Mark newly added topics as completed
+                    completed_ids = set(str(tid) for tid in state.get("completed_topics", []))
+                    for nt in new_topics:
+                        tid = str(nt.get("topic_id"))
+                        if tid:
+                            completed_ids.add(tid)
+                    state["completed_topics"] = list(completed_ids)
+
+                    # Do not emit synthetic think_tool ToolMessages; assessment may be logged elsewhere if needed
+
+                    # Continue supervision to allow further planning/iterations
+                    should_end = False
+                    next_step = "supervisor"
+                # Mark that we processed actual tool calls (even if only think)
+                had_real_tool_calls = bool(think_tool_calls or conduct_research_calls)
 
             except Exception as e:
                 self.logger.error(f"Error in supervisor tools: {e}")
@@ -467,31 +672,160 @@ Please analyze this research context and decide on the next steps.
         # Single return point with appropriate state updates
         if should_end:
             # Combine existing messages with tool messages for proper validation
-            all_messages = supervisor_messages + tool_messages
+            # Ensure tool_results directly follow the AI tool_use message; guidance (if any) comes after
+            all_messages = supervisor_messages + (tool_messages if had_real_tool_calls else []) + intervention_messages
+            # Expose tool messages for debugging/trace
+            tool_trace = []
+            try:
+                for tm in tool_messages:
+                    tool_trace.append({
+                        "type": getattr(tm, "name", "tool"),
+                        "tool_call_id": getattr(tm, "tool_call_id", None),
+                        "content": getattr(tm, "content", ""),
+                    })
+                if intervention_messages:
+                    tool_trace.append({
+                        "type": "supervisor_gate",
+                        "tool_call_id": None,
+                        "content": "Injected guidance to emit ConductResearch calls",
+                    })
+            except Exception:
+                pass
+            # Collect AI tool calls snapshot
+            ai_tool_calls = []
+            try:
+                for m in all_messages:
+                    if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                        ai_tool_calls.extend(list(getattr(m, "tool_calls", [])))
+            except Exception:
+                pass
+            # Serialize messages for artifact visibility
+            messages_serialized = []
+            try:
+                for m in all_messages:
+                    if isinstance(m, ToolMessage):
+                        messages_serialized.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+                    elif isinstance(m, AIMessage):
+                        messages_serialized.append({"role": "ai", "content": m.content, "tool_calls": getattr(m, "tool_calls", [])})
+                    elif isinstance(m, HumanMessage):
+                        messages_serialized.append({"role": "human", "content": m.content})
+                    elif isinstance(m, SystemMessage):
+                        messages_serialized.append({"role": "system", "content": m.content})
+                    else:
+                        messages_serialized.append({"role": "other", "content": getattr(m, "content", "")})
+            except Exception:
+                pass
             return {
                 # Ensure tool messages are recorded to close out any pending tool_calls
                 "supervisor_messages": all_messages,
                 # Include any new tool messages when extracting notes
                 "notes": self._get_notes_from_tool_calls(supervisor_messages + tool_messages),
-                "research_brief": state.get("research_brief", "")
+                "research_brief": state.get("research_brief", ""),
+                "tool_trace": tool_trace,
+                "final_summary": state.get("final_summary", ""),
+                "supervisor_messages_serialized": messages_serialized,
+                "research_complete_attempt": state.get("research_complete_attempt", None),
+                "ai_tool_calls": ai_tool_calls,
             }
         else:
             # If no tool messages were produced, avoid infinite loops and end
             if not tool_messages:
+                all_messages = supervisor_messages + intervention_messages
+                tool_trace = []
+                if intervention_messages:
+                    tool_trace.append({
+                        "type": "supervisor_gate",
+                        "tool_call_id": None,
+                        "content": "Injected guidance to emit ConductResearch calls",
+                    })
+                # Serialize messages
+                messages_serialized = []
+                try:
+                    for m in all_messages:
+                        if isinstance(m, ToolMessage):
+                            messages_serialized.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+                        elif isinstance(m, AIMessage):
+                            messages_serialized.append({"role": "ai", "content": m.content, "tool_calls": getattr(m, "tool_calls", [])})
+                        elif isinstance(m, HumanMessage):
+                            messages_serialized.append({"role": "human", "content": m.content})
+                        elif isinstance(m, SystemMessage):
+                            messages_serialized.append({"role": "system", "content": m.content})
+                        else:
+                            messages_serialized.append({"role": "other", "content": getattr(m, "content", "")})
+                except Exception:
+                    pass
+                # Collect AI tool calls snapshot
+                ai_tool_calls = []
+                try:
+                    for m in all_messages:
+                        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                            ai_tool_calls.extend(list(getattr(m, "tool_calls", [])))
+                except Exception:
+                    pass
                 return {
+                    "supervisor_messages": all_messages,
                     "notes": self._get_notes_from_tool_calls(supervisor_messages),
-                    "research_brief": state.get("research_brief", "")
+                    "research_brief": state.get("research_brief", ""),
+                    "tool_trace": tool_trace,
+                    "supervisor_messages_serialized": messages_serialized,
+                    "research_complete_attempt": state.get("research_complete_attempt", None),
+                    "ai_tool_calls": ai_tool_calls,
                 }
             # Combine existing messages with tool messages for proper validation
-            all_messages = supervisor_messages + tool_messages
+            all_messages = supervisor_messages + (tool_messages if had_real_tool_calls else []) + intervention_messages
+            tool_trace = []
+            try:
+                for tm in tool_messages:
+                    tool_trace.append({
+                        "type": getattr(tm, "name", "tool"),
+                        "tool_call_id": getattr(tm, "tool_call_id", None),
+                        "content": getattr(tm, "content", ""),
+                    })
+                if intervention_messages:
+                    tool_trace.append({
+                        "type": "supervisor_gate",
+                        "tool_call_id": None,
+                        "content": "Injected guidance to emit ConductResearch calls",
+                    })
+            except Exception:
+                pass
+            # Serialize messages
+            messages_serialized = []
+            try:
+                for m in all_messages:
+                    if isinstance(m, ToolMessage):
+                        messages_serialized.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+                    elif isinstance(m, AIMessage):
+                        messages_serialized.append({"role": "ai", "content": m.content, "tool_calls": getattr(m, "tool_calls", [])})
+                    elif isinstance(m, HumanMessage):
+                        messages_serialized.append({"role": "human", "content": m.content})
+                    elif isinstance(m, SystemMessage):
+                        messages_serialized.append({"role": "system", "content": m.content})
+                    else:
+                        messages_serialized.append({"role": "other", "content": getattr(m, "content", "")})
+            except Exception:
+                pass
+            # Collect AI tool calls snapshot
+            ai_tool_calls = []
+            try:
+                for m in all_messages:
+                    if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                        ai_tool_calls.extend(list(getattr(m, "tool_calls", [])))
+            except Exception:
+                pass
             return {
                 "supervisor_messages": all_messages,
-                "raw_notes": all_raw_notes
+                "raw_notes": all_raw_notes,
+                "tool_trace": tool_trace,
+                "supervisor_messages_serialized": messages_serialized,
+                "research_complete_attempt": state.get("research_complete_attempt", None),
+                "ai_tool_calls": ai_tool_calls,
             }
     
-    async def _execute_research_topic(self, research_topic: str) -> Dict[str, Any]:
+    async def _execute_research_topic(self, tool_args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute research for a specific topic using a sub-agent."""
         try:
+            research_topic = tool_args.get("research_topic", "")
             print(f"DEBUG: Executing research topic: {research_topic}")
             # Create research sub-agent for this topic
             sub_agent = ResearchSubAgent()
@@ -505,18 +839,44 @@ Please analyze this research context and decide on the next steps.
             if hasattr(self, 'retrieval_grader') and self.retrieval_grader:
                 tools['retrieval_grader'] = self.retrieval_grader
             
+            # Build topic and context, propagate acceptance_criteria if provided
+            topic_payload = {
+                "name": research_topic,
+                "topic_name": research_topic,
+                "topic_description": research_topic,
+            }
+            research_context_payload = {
+                "brief_1": getattr(self, 'brief_1', {}),
+                "brief_2": getattr(self, 'brief_2', {}),
+                "research_brief": getattr(self, 'research_brief', ""),
+            }
+            # Propagate global seen URLs to sub-agent to avoid overlap
+            try:
+                if isinstance(self.global_seen_urls, set) and self.global_seen_urls:
+                    research_context_payload["excluded_urls"] = list(self.global_seen_urls)
+            except Exception:
+                pass
+            rc_in = tool_args.get("research_context", {}) if isinstance(tool_args, dict) else {}
+            if isinstance(rc_in, dict):
+                research_context_payload.update(rc_in)
+            
             # Execute research
             research_result = await sub_agent.process({
-                "topic": {"name": research_topic, "description": research_topic},
-                "research_context": {
-                    "brief_1": getattr(self, 'brief_1', {}),
-                    "brief_2": getattr(self, 'brief_2', {}),
-                    "research_brief": getattr(self, 'research_brief', "")
-                },
+                "topic": topic_payload,
+                "research_context": research_context_payload,
                 "tools": tools
             })
             
             print(f"DEBUG: Research result: {research_result}")
+            # Update global URL history with newly retrieved evidence
+            try:
+                for ev in (research_result or {}).get("evidence_retrieved", []) or []:
+                    meta = ev.get("metadata", {}) if isinstance(ev, dict) else {}
+                    url = meta.get("url")
+                    if url:
+                        self.global_seen_urls.add(url)
+            except Exception:
+                pass
             return research_result
             
         except Exception as e:
@@ -563,10 +923,11 @@ Please analyze this research context and decide on the next steps.
             self.logger.info("🎯 Generating research topics based on combined briefs...")
             
             # Create comprehensive research context
+            planning_instructions = topic_planning_prompt.format(max_topics=self.max_concurrent_agents)
             research_context = f"""
 Research Context Analysis:
 
-BRIEF-1 (User Research Goals):
+BRIEF-1 (Research context provided by the user for the research):
 - Research Objective: {brief_1.get('research_brief', 'Not specified')}
 - Brief-1: {brief_1.get('brief_1', 'Not specified')}
 - Target Features: {brief_1.get('target_features', [])}
@@ -574,42 +935,52 @@ BRIEF-1 (User Research Goals):
 - Assumptions: {brief_1.get('assumptions', [])}
 - Open Questions: {brief_1.get('open_questions', [])}
 
-BRIEF-2 (AutoML Findings):
+BRIEF-2 (Biomarkers found by the data analysis tool for validation of the user's research query in the literature):
 - Feature Importance Analysis: {brief_2 if isinstance(brief_2, str) else 'Not provided'}
 
-Based on this combined information, identify research subtopics that need investigation.
+{planning_instructions}
 """
             
             # Use the LLM to generate research topics
+            sys_prompt = research_supervisor_system_prompt.format(
+                date=get_today_str(),
+                max_concurrent_research_units=self.max_concurrent_agents,
+                max_researcher_iterations=self.max_research_iterations,
+            )
+            # Use prompts.topic_planning_prompt content rendered above as research_context
             messages = [
-                SystemMessage(content=self.system_prompt),
-                HumanMessage(content=f"""
-{research_context}
-
-Please analyze the research context and generate a comprehensive list of research subtopics.
-Each subtopic should:
-1. Address a specific aspect of the research question
-2. Be independent enough to research separately
-3. Contribute to overall research completeness
-4. Have clear research questions and expected outcomes
-5. Be based on the combination of user goals and AutoML findings
-
-Generate {self.max_concurrent_agents} research topics with the following structure:
-- Topic ID (unique identifier)
-- Topic Name (descriptive title)
-- Topic Description (detailed explanation)
-- Research Questions (specific questions to investigate)
-- Expected Outcomes (what we expect to learn)
-- Priority Level (1=highest, 5=lowest)
-- Estimated Complexity (low/medium/high)
-
-Focus on topics that will provide comprehensive coverage of the research area.
-""")
+                SystemMessage(content=sys_prompt),
+                HumanMessage(content=research_context)
             ]
+
+            # DEBUG: print the exact HumanMessage sent (includes max_concurrent_agents)
+            try:
+                _human = messages[1]
+                if isinstance(_human, HumanMessage) and isinstance(_human.content, str):
+                    self.logger.info(
+                        f"🔎 Supervisor HumanMessage (max_concurrent_agents={self.max_concurrent_agents}):\n{_human.content}"
+                    )
+            except Exception:
+                pass
             
-            # Get LLM response
-            response = await self.llm.ainvoke(messages)
-            response_text = response.content
+            # Get LLM response using configured BaseAgent model
+            model = getattr(self, "model_with_tools", None) or getattr(self, "model", None)
+            if model is None:
+                raise RuntimeError("Supervisor model is not initialized")
+            response = await model.ainvoke(messages)
+            response_text = getattr(response, "content", str(response))
+
+            # Persist planning trace for external consumers (deep research debug JSON)
+            try:
+                self.last_planning_trace = {
+                    "planning_prompt": research_context,
+                    "planning_response": response_text,
+                }
+            except Exception:
+                self.last_planning_trace = {
+                    "planning_prompt": research_context,
+                    "planning_response": "",
+                }
             
             # Parse the response to extract research topics
             research_topics = self._parse_research_topics_response(response_text)
@@ -622,8 +993,8 @@ Focus on topics that will provide comprehensive coverage of the research area.
             
         except Exception as e:
             self.logger.error(f"Failed to generate research topics: {e}")
-            # Return default topics as fallback
-            return self._generate_default_topics(brief_1, brief_2)
+            # Do not return mock/default topics; propagate empty list to signal failure
+            return []
     
     def _parse_research_topics_response(self, response_text: str) -> List[ResearchTopic]:
         """
@@ -636,34 +1007,123 @@ Focus on topics that will provide comprehensive coverage of the research area.
             List of parsed ResearchTopic objects
         """
         try:
-            topics = []
-            
-            # Split response into sections
-            sections = response_text.split('\n\n')
-            
+            # Pre-clean: if response contains code fences, extract inner JSON; else isolate largest JSON object
+            cleaned_text = response_text.strip()
+            try:
+                fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned_text, re.IGNORECASE)
+                if fence_match:
+                    cleaned_text = fence_match.group(1).strip()
+            except Exception:
+                pass
+
+            if cleaned_text and (cleaned_text.count('{') >= 1 and cleaned_text.count('}') >= 1):
+                first_brace = cleaned_text.find('{')
+                last_brace = cleaned_text.rfind('}')
+                if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+                    candidate = cleaned_text[first_brace:last_brace+1]
+                    try:
+                        json.loads(candidate)
+                        cleaned_text = candidate
+                    except Exception:
+                        pass
+
+            topics: List[ResearchTopic] = []
+
+            # 1) Try strict JSON first (array or wrapped dict)
+            try:
+                parsed = json.loads(cleaned_text)
+                # If wrapped dict with 'topics' key
+                if isinstance(parsed, dict):
+                    candidates = parsed.get("topics") or parsed.get("topics_plan") or parsed.get("items")
+                else:
+                    candidates = parsed
+                if isinstance(candidates, list):
+                    for idx, item in enumerate(candidates):
+                        try:
+                            if isinstance(item, str):
+                                name = item.strip()
+                                if not name:
+                                    continue
+                                topics.append(ResearchTopic(
+                                    topic_id=f"topic_{idx+1}",
+                                    topic_name=name[:200],
+                                    topic_description=f"Research on {name[:180]}",
+                                    research_questions=[f"What are the key aspects of {name[:120]}?"],
+                                    expected_outcomes=[f"Understanding of {name[:120]}"],
+                                    priority=min(idx+1, 5),
+                                    estimated_complexity='medium'
+                                ))
+                                continue
+                            if isinstance(item, dict):
+                                # Permissive field mapping
+                                topic_data: Dict[str, Any] = {
+                                    "topic_id": str(item.get("topic_id") or item.get("id") or f"topic_{idx+1}"),
+                                    "topic_name": item.get("topic_name") or item.get("name") or item.get("title") or f"Research Topic {idx+1}",
+                                    "topic_description": item.get("topic_description") or item.get("description") or "Research on the specified topic",
+                                    "research_questions": item.get("research_questions") or item.get("questions") or ["What are the key aspects of this topic?"],
+                                    "expected_outcomes": item.get("expected_outcomes") or item.get("outcomes") or ["Understanding of the topic area"],
+                                    "priority": int(item.get("priority") or 3),
+                                    "estimated_complexity": item.get("estimated_complexity") or item.get("complexity") or 'medium',
+                                }
+                                topics.append(ResearchTopic(**topic_data))
+                        except Exception as e:
+                            self.logger.warning(f"JSON topic item parse failed: {e}")
+                if topics:
+                    return topics[:self.max_concurrent_agents]
+            except Exception:
+                pass
+
+            # 2) Try YAML-like bullets extraction (lines starting with -, *, or enumerations)
+            bullet_lines: List[str] = []
+            for line in cleaned_text.split('\n'):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith('```'):
+                    continue
+                if (stripped.startswith('-') or stripped.startswith('*') or
+                    stripped[:2] in {"1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9."}):
+                    name = stripped.lstrip('-*0123456789. ').strip()
+                    if len(name) >= 6:
+                        bullet_lines.append(name)
+            if bullet_lines:
+                for idx, name in enumerate(bullet_lines[: self.max_concurrent_agents]):
+                    topics.append(ResearchTopic(
+                        topic_id=f"topic_{idx+1}",
+                        topic_name=name[:200],
+                        topic_description=f"Research on {name[:180]}",
+                        research_questions=[f"What are the key aspects of {name[:120]}?"],
+                        expected_outcomes=[f"Understanding of {name[:120]}"],
+                        priority=min(idx+1, 5),
+                        estimated_complexity='medium'
+                    ))
+                if topics:
+                    return topics
+
+            # 3) Original section-based heuristic parsing
+            sections = cleaned_text.split('\n\n')
             for section in sections:
                 if not section.strip():
                     continue
-                    
-                # Try to extract topic information
+                if section.strip().startswith('```'):
+                    continue
                 topic_data = self._extract_topic_from_section(section)
                 if topic_data:
                     try:
-                        topic = ResearchTopic(**topic_data)
-                        topics.append(topic)
+                        topics.append(ResearchTopic(**topic_data))
                     except Exception as e:
                         self.logger.warning(f"Failed to create topic from data: {e}")
                         continue
-            
-            # If parsing failed, create topics from the text
-            if not topics:
-                topics = self._create_topics_from_text(response_text)
-            
+            if topics:
+                return topics[:self.max_concurrent_agents]
+
+            # 4) Fallback: derive topics from any text present
+            topics = self._create_topics_from_text(cleaned_text)
             return topics[:self.max_concurrent_agents]
-            
+
         except Exception as e:
             self.logger.error(f"Failed to parse research topics response: {e}")
-            return self._generate_default_topics({}, {})
+            return []
     
     def _extract_topic_from_section(self, section: str) -> Optional[Dict[str, Any]]:
         """
@@ -799,69 +1259,9 @@ Focus on topics that will provide comprehensive coverage of the research area.
     
     def _generate_default_topics(self, brief_1: Dict[str, Any], brief_2: Dict[str, Any]) -> List[ResearchTopic]:
         """
-        Generate default research topics when the main method fails.
-        
-        Args:
-            brief_1: User research goals
-            brief_2: AutoML findings
-            
-        Returns:
-            List of default ResearchTopic objects
+        Disabled: we avoid mock/hardcoded topics. Return empty list to signal no topics.
         """
-        try:
-            # Create basic topics based on available information
-            default_topics = []
-            
-            # Topic 1: General research on the main objective
-            if brief_1.get('research_brief'):
-                default_topics.append(ResearchTopic(
-                    topic_id="topic_1",
-                    topic_name="General Research on Main Objective",
-                    topic_description=f"Comprehensive research on {brief_1.get('research_brief', 'the research topic')}",
-                    research_questions=["What is the current state of knowledge?", "What are the key challenges?"],
-                    expected_outcomes=["Literature review", "Challenge identification"],
-                    priority=1,
-                    estimated_complexity='medium'
-                ))
-            
-            # Topic 2: Biomarker analysis (if available)
-            # Note: brief_2 is now a string, so we'll always include biomarker analysis
-            if brief_2 and isinstance(brief_2, str):
-                default_topics.append(ResearchTopic(
-                    topic_id="topic_2",
-                    topic_name="Biomarker Analysis and Validation",
-                    topic_description="Research on identified biomarkers and their validation",
-                    research_questions=["How reliable are the identified biomarkers?", "What validation methods exist?"],
-                    expected_outcomes=["Biomarker reliability assessment", "Validation methodology"],
-                    priority=2,
-                    estimated_complexity='high'
-                ))
-            
-            # Topic 3: Clinical implementation
-            default_topics.append(ResearchTopic(
-                topic_id="topic_3",
-                topic_name="Clinical Implementation Strategies",
-                topic_description="Research on implementing findings in clinical practice",
-                research_questions=["How can findings be implemented?", "What are the barriers?"],
-                expected_outcomes=["Implementation roadmap", "Barrier identification"],
-                priority=3,
-                estimated_complexity='medium'
-            ))
-            
-            return default_topics[:self.max_concurrent_agents]
-            
-        except Exception as e:
-            self.logger.error(f"Failed to generate default topics: {e}")
-            # Return minimal topic
-            return [ResearchTopic(
-                topic_id="topic_1",
-                topic_name="General Research",
-                topic_description="Research on the specified topic",
-                research_questions=["What are the key aspects to investigate?"],
-                expected_outcomes=["Comprehensive understanding"],
-                priority=1,
-                estimated_complexity='medium'
-            )]
+        return []
 
     async def process(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """Process the research supervision request using LangGraph workflow."""
@@ -925,16 +1325,31 @@ Focus on topics that will provide comprehensive coverage of the research area.
             research_strategy = final_state.get("research_strategy", "")
             notes = final_state.get("notes", [])
             raw_notes = final_state.get("raw_notes", [])
-            
+
+            # Fallback: If topics_plan is empty, attempt to parse topics from any AI messages in the final_state
+            try:
+                if (not topics_plan) and isinstance(final_state.get("supervisor_messages"), list):
+                    for msg in final_state["supervisor_messages"]:
+                        content = getattr(msg, "content", None)
+                        if isinstance(content, str) and content.strip():
+                            parsed_topics = self._parse_research_topics_response(content)
+                            if parsed_topics:
+                                topics_plan = [t.dict() if hasattr(t, "dict") else dict(t) for t in parsed_topics]
+                                break
+            except Exception:
+                pass
+
             self.logger.info(f"Research supervision completed. Generated {len(topics_plan)} topics.")
-            
+
             result = {
                 "status": "success",
                 "topics_plan": topics_plan,
                 "research_strategy": research_strategy,
                 "notes": notes,
                 "raw_notes": raw_notes,
-                "total_topics": len(topics_plan)
+                "total_topics": len(topics_plan),
+                "tool_trace": final_state.get("tool_trace", []),
+                "final_summary": final_state.get("final_summary", ""),
             }
             # Lightweight schema check of outputs
             if not isinstance(result.get("topics_plan"), list):

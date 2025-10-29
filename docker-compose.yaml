@@ -1,0 +1,25 @@
+services:
+  triagent:
+    container_name: triagent
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: triagent:latest
+    env_file:
+      - .env
+    working_dir: /app
+    command: ["python", "-m", "triagent.main"]
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+      - ./.env:/app/triagent/.env:ro
+    # gpus: all
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+

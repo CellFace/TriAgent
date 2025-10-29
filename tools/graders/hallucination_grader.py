@@ -27,7 +27,7 @@ from langchain_core.runnables import RunnableSequence
 
 # Use the central LLM configuration (handles providers/keys internally)
 try:
-    from utils.llm_config import get_llm
+    from ...utils.llm_config import get_llm
     _HAS_LLM_CONFIG = True
 except Exception:
     _HAS_LLM_CONFIG = False

@@ -37,7 +37,7 @@ def run_production_test():
     
     # Configuration for production-like testing
     config = EnhancedAutoMLConfig(
-        output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl',
+        output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")',
         time_budget_secs=300,  # 5 minutes for production-like testing
         max_models=10,         # Train more models for production
         nfolds=5,              # 5-fold cross-validation
@@ -66,7 +66,7 @@ def run_production_test():
         return False
     
     # Data path
-    data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+    data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
     
     if not os.path.exists(data_path):
         logger.error(f"❌ Data file not found: {data_path}")
@@ -160,7 +160,7 @@ def investigate_results():
     logger.info("🔍 INVESTIGATING GENERATED RESULTS AND ARTIFACTS")
     logger.info("=" * 80)
     
-    base_dir = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl"
+    base_dir = "str(Path(__file__).parent.parent.parent / "data" / "automl")"
     
     if not os.path.exists(base_dir):
         logger.error(f"❌ Base directory not found: {base_dir}")

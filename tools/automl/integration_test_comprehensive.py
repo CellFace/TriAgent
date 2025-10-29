@@ -4,6 +4,7 @@ Comprehensive integration test for the AutoML framework.
 Tests how all modules work together.
 """
 
+from pathlib import Path
 import sys
 import os
 import logging
@@ -27,7 +28,7 @@ def test_integration():
     
     try:
         # Load the real data
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
         logger.info(f"Loading data from: {data_path}")
         
         df = pd.read_csv(data_path)

@@ -475,6 +475,15 @@ class AutoMLPipeline:
             logger.info(f"🔧 Best Algorithm: {final_summary['model_training']['best_algorithm']}")
             logger.info(f"📁 Output Directory: {self.config.output_dir}")
             
+            # Cleanly shutdown local H2O cluster if running (successful path)
+            try:
+                import h2o
+                try:
+                    h2o.cluster().shutdown()
+                except Exception:
+                    h2o.shutdown(prompt=False)
+            except Exception:
+                pass
             return final_summary
             
         except Exception as e:
@@ -484,6 +493,15 @@ class AutoMLPipeline:
                 # Mark run as failed with correct arg order
                 self.tracker.complete_tracking(self.tracker.current_run_id, "failed")
             
+            try:
+                import h2o
+                # Prefer cluster API when available
+                try:
+                    h2o.cluster().shutdown()
+                except Exception:
+                    h2o.shutdown(prompt=False)
+            except Exception:
+                pass
             return {'error': str(e)}
     
     def run_data_preparation_only(self, data_path: str, target_column: str, 

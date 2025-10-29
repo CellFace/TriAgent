@@ -27,23 +27,23 @@ import uuid as _uuid
 
 def _resolve_paths() -> dict:
     here = Path(__file__).resolve()
-    root = here.parents[4]  # .../TriAgent
-    framework = root / "framework"
-    # Resolve default data directory relative to repository
+    # Go up to framework root: tools/rag/rag_tool_runner.py -> tools/rag -> tools -> framework
+    framework_root = here.parents[3]
+    # Resolve default data directory relative to framework
     env_data = os.environ.get("TRIAGENT_DATA_DIR")
-    framework_data = Path(env_data).expanduser() if env_data else (framework / "triagent_framework" / "data")
+    framework_data = Path(env_data).expanduser() if env_data else (framework_root / "data")
     return {
-        "root": root,
-        "framework": framework,
+        "root": framework_root.parent,  # Project root
+        "framework": framework_root,
         "vector_db_dir": framework_data / "vector_databases",
         "cache_dir": framework_data / "rag_cache",
-        # Keep these for compatibility; rag_tool has a robust fallback to triagent_framework/data
+        # Data directories
         "scraped_biorxiv_dir": framework_data / "scraping" / "scraped" / "biorxiv",
         "scraped_medrxiv_dir": framework_data / "scraping" / "scraped" / "medrxiv",
         "fetched_articles_dir": framework_data / "fetched_full_text",
         "external_resources_dir": framework_data / "external_resources",
         "websearch_dir": framework_data / "websearch",
-        "framework_env": framework / "triagent_framework" / ".env",
+        "framework_env": framework_root / ".env",
     }
 
 
@@ -75,15 +75,47 @@ async def _execute_rag(query: str) -> dict:
     # Local import to avoid path issues
     try:
         from rag_tool import EnhancedRAGTool
+        from rag_server_manager import RAGServerManager
     except Exception:
         sys.path.append(str(Path(__file__).resolve().parent))
         from rag_tool import EnhancedRAGTool
+        from rag_server_manager import RAGServerManager
 
     paths = _resolve_paths()
     _ensure_dirs(paths)
     _load_env(paths["framework_env"])
-    # Ensure relative paths like "data/output" resolve under framework/triagent_framework
-    os.chdir(str(paths["framework"] / "triagent_framework"))
+    # Ensure relative paths like "data/output" resolve under framework root (triagent)
+    os.chdir(str(paths["framework"]))
+
+    # Check if server mode is enabled
+    server_mode = os.environ.get("TRIAGENT_RAG_SERVER_MODE", "false").lower() == "true"
+    server_manager = None
+    
+    if server_mode:
+        print("🚀 Checking RAG server mode...")
+        try:
+            # Check if ChromaDB server is already running
+            import requests
+            chroma_url = os.environ.get("TRIAGENT_CHROMA_SERVER_URL", "http://localhost:8000")
+            try:
+                response = requests.get(f"{chroma_url}/api/v2/heartbeat", timeout=2)
+                if response.status_code == 200:
+                    print("✅ ChromaDB server already running, reusing existing server")
+                    server_mode = True
+                else:
+                    raise Exception("Server not healthy")
+            except Exception:
+                print("🚀 Starting new ChromaDB server...")
+                # Start ChromaDB server
+                server_manager = RAGServerManager(str(paths["vector_db_dir"]))
+                if not await server_manager.start_server():
+                    print("❌ Failed to start ChromaDB server, falling back to local mode")
+                    server_mode = False
+                else:
+                    print("✅ ChromaDB server started successfully")
+        except Exception as e:
+            print(f"❌ Server mode initialization failed: {e}")
+            server_mode = False
 
     config = {
         "vector_db_dir": str(paths["vector_db_dir"]),
@@ -98,41 +130,89 @@ async def _execute_rag(query: str) -> dict:
         "per_source_N": int(os.environ.get("PER_SOURCE_N", "5")),
         "enable_integrated_tools": True,
         "max_articles_per_source": int(os.environ.get("TRIAGENT_MAX_ARTICLES", "5")),  # 0 means no limit
+        # Server mode configuration
+        "server_mode": server_mode,
+        "chroma_server_url": os.environ.get("TRIAGENT_CHROMA_SERVER_URL", "http://localhost:8000"),
+        "max_concurrent_requests": int(os.environ.get("TRIAGENT_MAX_CONCURRENT", "32")),
+        "enable_cache": os.environ.get("TRIAGENT_ENABLE_CACHE", "true").lower() == "true",
+        "cache_ttl": int(os.environ.get("TRIAGENT_CACHE_TTL", "300")),
+        "redis_url": os.environ.get("TRIAGENT_REDIS_URL", "redis://localhost:6379")
     }
 
     tool = EnhancedRAGTool(config=config)
 
-    print("📚 Syncing sources (chunk + index per data source)...")
-    await tool.execute({"operation": "sync_sources"})
+    try:
+        # Check if data sources are already indexed to avoid re-syncing
+        vector_db_dir = Path(config["vector_db_dir"])
+        scraped_articles_dir = vector_db_dir / "scraped_articles"
+        fetched_articles_dir = vector_db_dir / "fetched_articles"
+        websearch_dir = vector_db_dir / "websearch"
+        external_dir = vector_db_dir / "external"
+        
+        # Check if any of the main collections exist
+        collections_exist = (
+            scraped_articles_dir.exists() and any(scraped_articles_dir.iterdir()) or
+            fetched_articles_dir.exists() and any(fetched_articles_dir.iterdir()) or
+            websearch_dir.exists() and any(websearch_dir.iterdir()) or
+            external_dir.exists() and any(external_dir.iterdir())
+        )
+        
+        if collections_exist:
+            print("📚 Data sources already indexed, skipping sync...")
+        else:
+            print("📚 Syncing sources (chunk + index per data source)...")
+            await tool.execute({"operation": "sync_sources"})
 
-    # Also run websearch for this query and index new results before retrieval
-    print("🌐 Running websearch and indexing results...")
-    await tool.execute({"operation": "websearch_and_index", "query": query, "max_results": config["per_source_M"]})
+        # Enable websearch but prevent re-indexing of existing data sources
+        # Only run websearch if we don't have recent websearch data
+        websearch_recent = False
+        if websearch_dir.exists():
+            # Check if websearch directory has recent files (within last hour)
+            import time
+            current_time = time.time()
+            for file_path in websearch_dir.rglob("*.json"):
+                if current_time - file_path.stat().st_mtime < 3600:  # 1 hour
+                    websearch_recent = True
+                    break
+        
+        if not websearch_recent:
+            print("🌐 Running websearch and indexing results...")
+            await tool.execute({"operation": "websearch_and_index", "query": query, "max_results": config["per_source_M"]})
+        else:
+            print("🌐 Recent websearch data found, skipping websearch...")
 
-    print("🔎 Retrieving per source with re-ranking...")
-    response = await tool.execute({
-        "operation": "retrieve_per_source",
-        "query": query,
-        "M": config["per_source_M"],
-        "N": config["per_source_N"],
-    })
+        print("🔎 Retrieving per source with re-ranking...")
+        response = await tool.execute({
+            "operation": "retrieve_per_source",
+            "query": query,
+            "M": config["per_source_M"],
+            "N": config["per_source_N"],
+        })
 
-    result = response.get("result", response)
-    # Persist retrieval JSON silently (no path print)
-    retrieval_root = (Path(config["vector_db_dir"]).parent / "retrieval").resolve()
-    run_uuid = _uuid.uuid4().hex
-    run_dir = retrieval_root / run_uuid
-    run_dir.mkdir(parents=True, exist_ok=True)
-    out_payload = {
-        "query": query,
-        "timestamp": datetime.utcnow().isoformat(),
-        "params": {"M": config["per_source_M"], "N": config["per_source_N"]},
-        "result": result,
-    }
-    out_file = run_dir / "retrieval.json"
-    with open(out_file, "w", encoding="utf-8") as f:
-        json.dump(out_payload, f, ensure_ascii=False, indent=2)
-    return result
+        result = response.get("result", response)
+        # Persist retrieval JSON silently (no path print)
+        retrieval_root = (Path(config["vector_db_dir"]).parent / "retrieval").resolve()
+        run_uuid = _uuid.uuid4().hex
+        run_dir = retrieval_root / run_uuid
+        run_dir.mkdir(parents=True, exist_ok=True)
+        out_payload = {
+            "query": query,
+            "timestamp": datetime.utcnow().isoformat(),
+            "params": {"M": config["per_source_M"], "N": config["per_source_N"]},
+            "result": result,
+            "server_mode": server_mode,
+            "config": config
+        }
+        out_file = run_dir / "retrieval.json"
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump(out_payload, f, ensure_ascii=False, indent=2)
+        return result
+        
+    finally:
+        # Clean shutdown
+        if server_manager:
+            await server_manager.stop_server()
+            print("🛑 RAG server stopped")
 
 async def _main() -> None:
     if len(sys.argv) < 2:
@@ -172,4 +252,3 @@ def run_rag(query: str) -> dict:
 
 if __name__ == "__main__":
     asyncio.run(_main())
-

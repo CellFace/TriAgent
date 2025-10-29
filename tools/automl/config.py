@@ -33,7 +33,9 @@ class EnhancedAutoMLConfig:
             logger.info(f"📁 Using custom output directory: {self.output_dir}")
         else:
             # Use base directory with UUID-based run identification
-            self.base_output_dir = kwargs.get('base_output_dir', '/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl')
+            # Use relative path from framework root
+            framework_root = Path(__file__).parent.parent.parent
+            self.base_output_dir = kwargs.get('base_output_dir', str(framework_root / "data" / "automl"))
             
             # Generate unique run identifier
             self.run_id = str(uuid.uuid4())

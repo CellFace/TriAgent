@@ -1,26 +1,43 @@
-# TriAgent centralized configuration
-# You can point TRIAGENT_CONFIG_FILE env var to this file path to activate it
-# Example:
-#   export TRIAGENT_CONFIG_FILE="/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/config.yaml"
-
 # ===== Models =====
-research_model: "anthropic:claude-sonnet-4-20250514"
-compression_model: anthropic:claude-sonnet-4-20250514        # if null, uses research_model
-final_report_model: anthropic:claude-sonnet-4-20250514       # if null, uses research_model
+# Info: How model selection is applied
+# - Set ONLY 'research_model' and it applies to ALL agents by default.
+# - Optionally override 'compression_model' or 'final_report_model'; if omitted they fall back to research_model.
+#
+# Providers & formats:
+# - Direct Anthropic (requires ANTHROPIC_API_KEY):
+#     anthropic:claude-3-7-sonnet-20250219
+#     anthropic:claude-3-5-sonnet-20241022
+#     anthropic:claude-sonnet-4-20250514
+# - AWS Bedrock (requires AWS credentials; use Bedrock model IDs):
+#     us.anthropic.claude-3-7-sonnet-20250219-v1:0
+#     us.anthropic.claude-sonnet-4-20250514-v1:0
+#     us.deepseek.r1-v1:0
+#     openai.gpt-oss-120b-1:0
+# - OpenAI (requires OPENAI_API_KEY):
+#     gpt-4o-2024-11-20
+#     gpt-5-2025-08-07
 
-# ===== Token Limits (optional) =====
-research_model_max_tokens: 120000
-compression_model_max_tokens: 120000
-final_report_model_max_tokens: 120000
+# Single assignment that applies to all agents (override below if needed)
+# research_model: "gpt-5-2025-08-07"
+research_model: "anthropic:claude-sonnet-4-20250514"
+
+# Optional overrides (omit to inherit research_model)
+# compression_model: "anthropic:claude-3-7-sonnet-20250219"
+# final_report_model: "anthropic:claude-sonnet-4-20250514"
+
+# ===== Token Limits =====
+research_model_max_tokens: 30000
+compression_model_max_tokens: 30000
+final_report_model_max_tokens: 30000
 
 # ===== Temperatures =====
-research_temperature: 0.5
+research_temperature: 0.0
 compression_temperature: 0.0
 final_report_temperature: 0.0
 
 # ===== Iterations & Concurrency =====
-max_researcher_iterations: 3
-max_concurrent_research_units: 3
+max_researcher_iterations: 10
+max_concurrent_research_units: 5
 
 # ===== Behavior Flags =====
 allow_clarification: true

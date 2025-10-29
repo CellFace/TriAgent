@@ -55,8 +55,10 @@ class BioRxivScraper(BaseModularScraper):
         self.api_base = "https://api.biorxiv.org"
         self.api_endpoint = "/details"
         
-        # Initialize paperscraper
-        self._init_paperscraper()
+        # Initialize paperscraper lazily (only when needed)
+        self.paperscraper_available = None
+        self.xrxiv_module = None
+        self.get_dumps_module = None
         
         # Batch saving configuration
         self.batch_size = 100  # Save every 100 articles for more frequent saving
@@ -66,6 +68,12 @@ class BioRxivScraper(BaseModularScraper):
         
         # Progress tracking
         self.progress_callback = None
+    
+    def _ensure_paperscraper(self):
+        """Ensure paperscraper is initialized (lazy loading)."""
+        if self.paperscraper_available is None:
+            self._init_paperscraper()
+        return self.paperscraper_available
     
     def _init_paperscraper(self):
         """Initialize paperscraper library."""
@@ -178,7 +186,7 @@ class BioRxivScraper(BaseModularScraper):
             if not articles or len(articles) < 100:  # If we got very few articles, try paperscraper
                 self.logger.info("API method returned few articles, trying paperscraper as backup")
                 
-                if self.paperscraper_available:
+                if self._ensure_paperscraper():
                     # Create dump file path
                     dump_file = self.cache_dir / f"biorxiv_dump_{start_date}_{end_date}.jsonl"
                     

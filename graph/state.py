@@ -62,6 +62,8 @@ class TriAgentState(TypedDict):
     status: str  # "running", "completed", "failed"
     # Deep research outputs (new)
     deep_research: Optional[Dict[str, Any]]
+    # Detailed debug logs from supervised deep research (topics, subagents, scores)
+    deep_research_debug: Optional[Dict[str, Any]]
 
 
 class ScopingState(TypedDict):

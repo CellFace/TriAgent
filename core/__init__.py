@@ -30,9 +30,10 @@ __all__ = [
     'load_config',
     'merge_configs',
     
-    # Prompts
-    'scoping_system_prompt',
-    'scoping_clarification_prompt',
+    # Prompts (only those used by triagent_final)
+    'clarify_with_user_instructions',
+    'transform_messages_into_research_topic_prompt',
+    'scoping_agent_system_prompt',
     'data_analysis_summarization_system_prompt',
     'brief_2_generation_prompt',
     'brief_2_generation_prompt_strict',
@@ -41,7 +42,9 @@ __all__ = [
     'research_sub_agent_system_prompt',
     'research_execution_prompt',
     'report_generation_system_prompt',
-    'report_composition_prompt'
+    'report_composition_prompt',
+    'compress_research_system_prompt',
+    'compress_research_simple_human_message',
 ]
 
 __version__ = "2.0.0" 

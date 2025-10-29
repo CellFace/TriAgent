@@ -3,6 +3,7 @@
 Debug script to test model extraction and metrics from saved H2O model
 """
 
+from pathlib import Path
 import h2o
 import pandas as pd
 import os
@@ -11,7 +12,7 @@ import os
 h2o.init()
 
 # Load the saved model - use the directory path
-model_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl/automl_run_0ac33b38-911f-4202-b2c2-f50cc1cd81f9_20250822_212203/models/DRF_1_AutoML_1_20250822_212208/DRF_1_AutoML_1_20250822_212208.h2o"
+model_path = "str(Path(__file__).parent.parent.parent / "data" / "automl")/automl_run_0ac33b38-911f-4202-b2c2-f50cc1cd81f9_20250822_212203/models/DRF_1_AutoML_1_20250822_212208/DRF_1_AutoML_1_20250822_212208.h2o"
 
 print("=== Testing Model Loading ===")
 try:
@@ -35,7 +36,7 @@ except Exception as e:
 print("\n=== Testing Model Performance ===")
 try:
     # Load the original data
-    data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/raw/data.csv"
+    data_path = "str(Path(__file__).parent.parent.parent / "data" / "raw" / "data.csv")"
     data = pd.read_csv(data_path)
     
     # Convert to H2O frame

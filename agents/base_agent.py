@@ -18,6 +18,23 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
+# Import monitoring utilities (prefer package-relative to ensure a single module instance)
+try:
+    from ..utils.monitoring import get_monitoring_manager, track_llm_call
+    from ..utils.monitoring_integration import wrap_model_with_monitoring
+    MONITORING_AVAILABLE = True
+except ImportError:
+    try:
+        # Fallback for script-style execution
+        from utils.monitoring import get_monitoring_manager, track_llm_call
+        from utils.monitoring_integration import wrap_model_with_monitoring
+        MONITORING_AVAILABLE = True
+    except ImportError:
+        MONITORING_AVAILABLE = False
+        get_monitoring_manager = None
+        track_llm_call = None
+        wrap_model_with_monitoring = None
+
 
 class AgentConfig(TypedDict):
     """Configuration for agent initialization."""
@@ -84,6 +101,7 @@ class BaseAgent(ABC):
         self._setup_tools()
         self._setup_memory()
         self._setup_output_directory()
+        self._setup_monitoring()
         
         # State tracking
         self.state: AgentState = {
@@ -120,6 +138,43 @@ class BaseAgent(ABC):
         
         self.logger = logging.getLogger(f"{self.agent_type}_{self.agent_id}")
         self.logger.info(f"Logging initialized: {log_file}")
+    
+    def _setup_monitoring(self):
+        """Setup monitoring for this agent."""
+        if not MONITORING_AVAILABLE:
+            self.logger.warning("Monitoring utilities not available - skipping monitoring setup")
+            return
+        
+        try:
+            # Wrap models with monitoring
+            if hasattr(self, 'model') and self.model:
+                try:
+                    self.model = wrap_model_with_monitoring(
+                        self.model,
+                        agent_name=self.agent_type
+                    )
+                    self.logger.info(f"Monitoring enabled for {self.agent_type} model")
+                except Exception as e:
+                    self.logger.warning(f"Failed to wrap model with monitoring: {e}")
+                    self.logger.debug(f"Model type: {type(self.model)}, has invoke: {hasattr(self.model, 'invoke')}")
+            
+            if hasattr(self, 'model_with_tools') and self.model_with_tools:
+                try:
+                    self.model_with_tools = wrap_model_with_monitoring(
+                        self.model_with_tools,
+                        agent_name=self.agent_type,
+                        operation_name="tool_call"
+                    )
+                    self.logger.info(f"Monitoring enabled for {self.agent_type} model_with_tools")
+                except Exception as e:
+                    self.logger.warning(f"Failed to wrap model_with_tools with monitoring: {e}")
+                    self.logger.debug(f"Model_with_tools type: {type(self.model_with_tools)}, has invoke: {hasattr(self.model_with_tools, 'invoke')}")
+            
+            # Initialize monitoring manager reference
+            self.monitoring_manager = get_monitoring_manager()
+            
+        except Exception as e:
+            self.logger.warning(f"Failed to setup monitoring: {e}")
     
     def _setup_model(self):
         """Initialize the language model."""
@@ -220,7 +275,16 @@ class BaseAgent(ABC):
     
     def _setup_output_directory(self):
         """Setup output directory for the agent."""
-        self.output_dir = Path(self.config["output_dir"]) / self.agent_type / self.agent_id
+        # Resolve output directory relative to framework root
+        framework_root = Path(__file__).parent.parent
+        output_dir_path = framework_root / self.config["output_dir"]
+        
+        # For report generation agent, use direct path without agent_type/agent_id subdirs
+        if self.agent_type == "report_generation_agent":
+            self.output_dir = output_dir_path
+        else:
+            self.output_dir = output_dir_path / self.agent_type / self.agent_id
+            
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.logger.info(f"Output directory: {self.output_dir}")
     
@@ -264,6 +328,49 @@ Current time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}"""
         Returns:
             Dictionary containing processing results
         """
+        # Setup monitoring if available
+        if MONITORING_AVAILABLE and hasattr(self, 'monitoring_manager'):
+            with self.monitoring_manager.track_operation(self.agent_type, "invoke"):
+                return await self._invoke_with_monitoring(input_data)
+        else:
+            return await self._invoke_without_monitoring(input_data)
+    
+    async def _invoke_with_monitoring(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Invoke with monitoring enabled."""
+        try:
+            self.status = "running"
+            self.logger.info(f"Starting processing for {self.agent_type}")
+            
+            # Add input to state
+            self.state["messages"].append(
+                HumanMessage(content=str(input_data))
+            )
+            
+            # Process the input
+            result = await self.process(input_data)
+            
+            # Update state
+            self.state["outputs"].update(result)
+            self.state["status"] = "completed"
+            
+            # Add output to state
+            self.state["messages"].append(
+                AIMessage(content=str(result))
+            )
+            
+            self.logger.info(f"Processing completed successfully")
+            return result
+            
+        except Exception as e:
+            self.status = "failed"
+            self.state["status"] = "failed"
+            self.state["errors"].append(str(e))
+            
+            self.logger.error(f"Processing failed: {e}")
+            raise
+    
+    async def _invoke_without_monitoring(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Invoke without monitoring (fallback)."""
         try:
             self.status = "running"
             self.logger.info(f"Starting processing for {self.agent_type}")
@@ -335,6 +442,39 @@ Current time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}"""
             if tool.name == tool_name:
                 return tool
         return None
+    
+    def get_monitoring_manager(self):
+        """Get the monitoring manager if available."""
+        if MONITORING_AVAILABLE and hasattr(self, 'monitoring_manager'):
+            return self.monitoring_manager
+        return None
+    
+    def print_agent_metrics(self):
+        """Print metrics for this agent."""
+        if not MONITORING_AVAILABLE or not hasattr(self, 'monitoring_manager'):
+            self.logger.warning("Monitoring not available")
+            return
+        
+        summary = self.monitoring_manager.get_summary()
+        agent_summary = summary['agent_summaries'].get(self.agent_type)
+        
+        if agent_summary:
+            print(f"\n📊 Metrics for {self.agent_type}:")
+            print(f"  Operations: {agent_summary['operation_count']}")
+            print(f"  Duration: {agent_summary['total_duration']:.2f}s")
+            print(f"  Tokens: {agent_summary['token_usage']['total_tokens']:,}")
+            print(f"  Cost: ${agent_summary['cost_estimate']['total_cost']:.4f}")
+        else:
+            print(f"No metrics found for {self.agent_type}")
+    
+    def track_llm_call(self, operation_name: str, metadata: Optional[Dict] = None):
+        """Create a monitoring context for LLM calls."""
+        if MONITORING_AVAILABLE and hasattr(self, 'monitoring_manager'):
+            return track_llm_call(self.agent_type, operation_name, metadata)
+        else:
+            # Return a no-op context manager
+            from contextlib import nullcontext
+            return nullcontext()
     
     def validate_input(self, input_data: Dict[str, Any]) -> bool:
         """

@@ -14,15 +14,26 @@ from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from .base_agent import BaseAgent, AgentConfig
-from core.configuration import load_configuration
-from graph.state import DataAnalysisState, Brief2, AutoMLResults, EDAOverview
-from core import (
-    data_analysis_summarization_system_prompt,
-    brief_2_generation_prompt,
-    brief_2_generation_prompt_strict,
-    get_today_str, 
-    get_timestamp
-)
+try:
+    from ..core.configuration import load_configuration
+    from ..graph.state import DataAnalysisState, Brief2, AutoMLResults, EDAOverview
+    from ..core import (
+        data_analysis_summarization_system_prompt,
+        brief_2_generation_prompt,
+        brief_2_generation_prompt_strict,
+        get_today_str, 
+        get_timestamp
+    )
+except ImportError:
+    from core.configuration import load_configuration
+    from graph.state import DataAnalysisState, Brief2, AutoMLResults, EDAOverview
+    from core import (
+        data_analysis_summarization_system_prompt,
+        brief_2_generation_prompt,
+        brief_2_generation_prompt_strict,
+        get_today_str, 
+        get_timestamp
+    )
 
 
 class BiomarkerInfo(BaseModel):

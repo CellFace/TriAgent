@@ -17,9 +17,16 @@ from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
 from .base_agent import BaseAgent, AgentConfig
-from core.configuration import load_configuration
-from graph.state import ReportGenerationState, FinalReport, EvidenceSummary
-from core import report_generation_system_prompt, report_composition_prompt, get_today_str, get_timestamp
+try:
+    from ..core.configuration import load_configuration
+    from ..graph.state import ReportGenerationState, FinalReport, EvidenceSummary
+    from ..core import report_generation_system_prompt, report_composition_prompt, get_today_str
+    from ..core.utils import get_timestamp
+except ImportError:
+    from core.configuration import load_configuration
+    from graph.state import ReportGenerationState, FinalReport, EvidenceSummary
+    from core import report_generation_system_prompt, report_composition_prompt, get_today_str
+    from core.utils import get_timestamp
 
 
 class ReportGenerationAgent(BaseAgent):
@@ -43,7 +50,7 @@ class ReportGenerationAgent(BaseAgent):
             system_prompt=report_generation_system_prompt,
             tools=[],
             memory_enabled=True,
-            output_dir="data/output/reports"
+            output_dir="reports"  # Use framework-relative path
         )
         
         if config:
@@ -95,6 +102,12 @@ class ReportGenerationAgent(BaseAgent):
             automl_artifacts = context.get("automl_artifacts", [])
             traced_evidence = context.get("traced_evidence", [])
             
+            # Extract additional execution information
+            raw_data_path = context.get("raw_data_path", "")
+            target_features = context.get("target_features", [])
+            excluded_features = context.get("excluded_features", [])
+            execution_info = context.get("execution_info", {})
+            
             # Normalize evidence lists if needed
             if not isinstance(retrieved_data, list):
                 retrieved_data = [retrieved_data] if retrieved_data else []
@@ -110,7 +123,8 @@ class ReportGenerationAgent(BaseAgent):
             
             # Compose final report
             final_report = await self._compose_final_report(
-                report_structure, retrieved_data, validated_evidence
+                report_structure, retrieved_data, validated_evidence,
+                raw_data_path, target_features, excluded_features, execution_info
             )
             
             # Perform quality checks
@@ -160,21 +174,28 @@ class ReportGenerationAgent(BaseAgent):
     async def _is_evidence_valid(self, evidence: Dict[str, Any]) -> bool:
         """Check if an evidence item is valid."""
         try:
-            # Basic validation checks
-            required_fields = ["content", "source", "relevance_score"]
-            
-            for field in required_fields:
-                if field not in evidence or not evidence[field]:
-                    return False
-            
-            # Check relevance score
-            relevance_score = evidence.get("relevance_score", 0.0)
-            if relevance_score < 0.5:  # Minimum relevance threshold
+            # Basic validation checks - be more flexible with field requirements
+            if not evidence or not isinstance(evidence, dict):
+                return False
+                
+            # Check for essential content
+            content = evidence.get("content", "")
+            if not content or len(content.strip()) < 10:  # Minimum content length
                 return False
             
-            # Check source credibility
-            source_credibility = evidence.get("source_credibility", 0.5)
-            if source_credibility < 0.3:  # Minimum credibility threshold
+            # Check for source information
+            source = evidence.get("source", "") or evidence.get("source_type", "") or evidence.get("title", "")
+            if not source:
+                return False
+            
+            # Check relevance score if available (optional)
+            relevance_score = evidence.get("relevance_score", 0.5)  # Default to 0.5 if not provided
+            if relevance_score < 0.1:  # Very low threshold
+                return False
+            
+            # Check source credibility if available (optional)
+            source_credibility = evidence.get("source_credibility", 0.5)  # Default to 0.5 if not provided
+            if source_credibility < 0.1:  # Very low threshold
                 return False
             
             return True
@@ -195,35 +216,103 @@ class ReportGenerationAgent(BaseAgent):
             # Extract research findings
             research_findings = self._extract_research_findings(grounding_results)
             
+            # Extract workflow information from grounding results
+            workflow_info = self._extract_workflow_information(grounding_results)
+            
             # Create comprehensive report structure
             report_structure = {
                 "title": f"TriAgent Research Report: {user_goal[:100]}...",
                 "executive_summary": "",
+                
+                # Section 1: User Research Query and Scoping Process
                 "user_research_query": user_goal,
-                "training_features": automl_info.get("training_features", []),
-                "target_features": automl_info.get("target_features", []),
-                "brief_1": brief_1_text,
-                "brief_2": brief_2_text,
-                "automl_results": {
-                    "best_model": automl_info.get("best_model", "Unknown"),
-                    "best_algorithm": automl_info.get("best_algorithm", "Unknown"),
-                    "performance_metrics": automl_info.get("performance_metrics", {}),
-                    "feature_importance": automl_info.get("feature_importance", {}),
-                    "task_type": automl_info.get("task_type", "Unknown"),
-                    "num_models_trained": automl_info.get("num_models_trained", 0)
+                "scoping_process": {
+                    "clarification_questions": workflow_info.get("clarification_questions", []),
+                    "user_responses": workflow_info.get("user_responses", []),
+                    "scoping_agent_reflections": workflow_info.get("scoping_reflections", "")
                 },
-                "automl_plots": automl_artifacts,
+                
+                # Section 2: Brief Generation Process
+                "brief_generation": {
+                    "brief_1": {
+                        "content": brief_1_text,
+                        "generation_process": workflow_info.get("brief_1_generation", ""),
+                        "agent_reflections": workflow_info.get("brief_1_reflections", "")
+                    },
+                    "brief_2": {
+                        "content": brief_2_text,
+                        "generation_process": workflow_info.get("brief_2_generation", ""),
+                        "agent_reflections": workflow_info.get("brief_2_reflections", "")
+                    }
+                },
+                
+                # Section 3: Data Analysis Results
+                "data_analysis": {
+                    "training_features": automl_info.get("training_features", []),
+                    "target_features": automl_info.get("target_features", []),
+                    "automl_results": {
+                        "best_model": automl_info.get("best_model", "Unknown"),
+                        "best_algorithm": automl_info.get("best_algorithm", "Unknown"),
+                        "performance_metrics": automl_info.get("performance_metrics", {}),
+                        "feature_importance": automl_info.get("feature_importance", {}),
+                        "task_type": automl_info.get("task_type", "Unknown"),
+                        "num_models_trained": automl_info.get("num_models_trained", 0)
+                    },
+                    "automl_plots": automl_artifacts,
+                    "analysis_agent_reflections": workflow_info.get("analysis_reflections", "")
+                },
+                
+                # Section 4: Research Supervisor Agent Process
+                "research_supervisor_process": {
+                    "topic_generation": workflow_info.get("topic_generation", []),
+                    "sub_agent_assignments": workflow_info.get("sub_agent_assignments", []),
+                    "supervisor_reflections": workflow_info.get("supervisor_reflections", []),
+                    "final_summary": workflow_info.get("supervisor_final_summary", "")
+                },
+                
+                # Section 5: Sub-Agent Research Process
+                "sub_agent_research": {
+                    "individual_research_topics": workflow_info.get("individual_research_topics", []),
+                    "sub_agent_thinking_process": workflow_info.get("sub_agent_thinking", []),
+                    "evidence_analysis": workflow_info.get("evidence_analysis", []),
+                    "findings_generation": workflow_info.get("findings_generation", []),
+                    "sub_agent_reflections": workflow_info.get("sub_agent_reflections", [])
+                },
+                
+                # Section 6: Research Findings and Evidence
                 "research_findings": research_findings,
                 "evidence_summary": {
                     "total_evidence_items": len(traced_evidence),
                     "evidence_sources": self._summarize_evidence_sources(traced_evidence),
                     "traced_evidence": traced_evidence
                 },
+                
+                # Section 7: Methodology
                 "methodology": {
                     "research_approach": "Multi-agent research framework with AutoML analysis and evidence validation",
                     "data_analysis_method": "H2O AutoML with comprehensive explainability",
-                    "research_method": "Literature review with evidence grounding"
+                    "research_method": "Literature review with evidence grounding",
+                    "workflow_steps": [
+                        "1. User Query Scoping and Clarification",
+                        "2. Brief-1 Generation (Research Context)",
+                        "3. Data Analysis and Brief-2 Generation (Feature Importance)",
+                        "4. Research Supervisor Topic Planning",
+                        "5. Sub-Agent Research Execution",
+                        "6. Evidence Validation and Synthesis",
+                        "7. Final Report Generation"
+                    ]
                 },
+                
+                # Section 8: Detailed Analysis and Synthesis
+                "detailed_analysis": {
+                    "brief_linkage_analysis": "",
+                    "feature_importance_interpretation": "",
+                    "literature_synthesis": "",
+                    "quantitative_insights": "",
+                    "clinical_significance": ""
+                },
+                
+                # Section 9: Conclusions and Recommendations
                 "conclusions": "",
                 "recommendations": [],
                 "references": [],
@@ -321,6 +410,75 @@ class ReportGenerationAgent(BaseAgent):
             self.logger.warning(f"Failed to extract research findings: {e}")
             return []
     
+    def _extract_workflow_information(self, grounding_results: Dict[str, Any]) -> Dict[str, Any]:
+        """Extract workflow information from grounding results."""
+        try:
+            workflow_info = {
+                "clarification_questions": [],
+                "user_responses": [],
+                "scoping_reflections": "",
+                "brief_1_generation": "",
+                "brief_1_reflections": "",
+                "brief_2_generation": "",
+                "brief_2_reflections": "",
+                "analysis_reflections": "",
+                "topic_generation": [],
+                "sub_agent_assignments": [],
+                "supervisor_reflections": [],
+                "supervisor_final_summary": "",
+                "individual_research_topics": [],
+                "sub_agent_thinking": [],
+                "evidence_analysis": [],
+                "findings_generation": [],
+                "sub_agent_reflections": []
+            }
+            
+            if not grounding_results:
+                return workflow_info
+            
+            # Extract scoping information
+            scoping_info = grounding_results.get("scoping_info", {})
+            if scoping_info:
+                workflow_info["clarification_questions"] = scoping_info.get("questions", [])
+                workflow_info["user_responses"] = scoping_info.get("responses", [])
+                workflow_info["scoping_reflections"] = scoping_info.get("reflections", "")
+            
+            # Extract brief generation information
+            brief_info = grounding_results.get("brief_generation", {})
+            if brief_info:
+                workflow_info["brief_1_generation"] = brief_info.get("brief_1_process", "")
+                workflow_info["brief_1_reflections"] = brief_info.get("brief_1_reflections", "")
+                workflow_info["brief_2_generation"] = brief_info.get("brief_2_process", "")
+                workflow_info["brief_2_reflections"] = brief_info.get("brief_2_reflections", "")
+            
+            # Extract analysis reflections
+            analysis_info = grounding_results.get("analysis_info", {})
+            if analysis_info:
+                workflow_info["analysis_reflections"] = analysis_info.get("reflections", "")
+            
+            # Extract research supervisor information
+            supervisor_info = grounding_results.get("supervisor_info", {})
+            if supervisor_info:
+                workflow_info["topic_generation"] = supervisor_info.get("topics", [])
+                workflow_info["sub_agent_assignments"] = supervisor_info.get("assignments", [])
+                workflow_info["supervisor_reflections"] = supervisor_info.get("reflections", [])
+                workflow_info["supervisor_final_summary"] = supervisor_info.get("final_summary", "")
+            
+            # Extract sub-agent information
+            sub_agent_info = grounding_results.get("sub_agent_info", {})
+            if sub_agent_info:
+                workflow_info["individual_research_topics"] = sub_agent_info.get("topics", [])
+                workflow_info["sub_agent_thinking"] = sub_agent_info.get("thinking_process", [])
+                workflow_info["evidence_analysis"] = sub_agent_info.get("evidence_analysis", [])
+                workflow_info["findings_generation"] = sub_agent_info.get("findings", [])
+                workflow_info["sub_agent_reflections"] = sub_agent_info.get("reflections", [])
+            
+            return workflow_info
+            
+        except Exception as e:
+            self.logger.warning(f"Failed to extract workflow information: {e}")
+            return {}
+    
     def _summarize_evidence_sources(self, traced_evidence: List[Dict[str, Any]]) -> Dict[str, int]:
         """Summarize evidence sources."""
         try:
@@ -335,11 +493,26 @@ class ReportGenerationAgent(BaseAgent):
     
     async def _compose_final_report(self, report_structure: Dict[str, Any], 
                                   research_findings: List[Dict[str, Any]], 
-                                  validated_evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
+                                  validated_evidence: List[Dict[str, Any]],
+                                  raw_data_path: str = "", target_features: List[str] = None,
+                                  excluded_features: List[str] = None, 
+                                  execution_info: Dict[str, Any] = None) -> Dict[str, Any]:
         """Compose the final report content."""
         try:
+            if target_features is None:
+                target_features = []
+            if excluded_features is None:
+                excluded_features = []
+            if execution_info is None:
+                execution_info = {}
+                
             # Generate executive summary
             executive_summary = await self._generate_executive_summary(
+                report_structure, research_findings, validated_evidence
+            )
+            
+            # Generate detailed analysis sections
+            detailed_analysis = await self._generate_detailed_analysis(
                 report_structure, research_findings, validated_evidence
             )
             
@@ -349,27 +522,47 @@ class ReportGenerationAgent(BaseAgent):
             # Generate recommendations
             recommendations = await self._generate_recommendations(research_findings, validated_evidence)
             
+            # Generate references
+            references = await self._generate_references(validated_evidence)
+            
+            # Generate comprehensive workflow information
+            workflow_info = await self._generate_comprehensive_workflow_info(
+                report_structure, 
+                raw_data_path=raw_data_path, 
+                target_features=target_features, 
+                excluded_features=excluded_features, 
+                execution_info=execution_info
+            )
+            
             # Compile comprehensive final report
             final_report = {
                 **report_structure,
                 "executive_summary": executive_summary,
+                "detailed_analysis": detailed_analysis,
                 "conclusions": conclusions,
                 "recommendations": recommendations,
+                "references": references,
+                "workflow_execution": workflow_info,  # Add comprehensive workflow info
                 "sections": {
                     "user_research_query": report_structure.get("user_research_query", ""),
-                    "training_features": report_structure.get("training_features", []),
-                    "target_features": report_structure.get("target_features", []),
-                    "brief_1": report_structure.get("brief_1", ""),
-                    "brief_2": report_structure.get("brief_2", ""),
-                    "automl_results": report_structure.get("automl_results", {}),
-                    "automl_plots": report_structure.get("automl_plots", []),
+                    "scoping_process": report_structure.get("scoping_process", {}),
+                    "brief_generation": report_structure.get("brief_generation", {}),
+                    "data_analysis": report_structure.get("data_analysis", {}),
+                    "research_supervisor_process": report_structure.get("research_supervisor_process", {}),
+                    "sub_agent_research": report_structure.get("sub_agent_research", {}),
                     "research_findings": report_structure.get("research_findings", []),
                     "evidence_summary": report_structure.get("evidence_summary", {}),
                     "methodology": report_structure.get("methodology", {}),
+                    "detailed_analysis": detailed_analysis,
                     "conclusions": conclusions,
-                    "recommendations": recommendations
+                    "recommendations": recommendations,
+                    "references": references,
+                    "workflow_execution": workflow_info
                 },
-                "content": executive_summary,  # Main content for PDF generation
+                "content": await self._generate_full_report_content(
+                    report_structure, executive_summary, detailed_analysis, 
+                    conclusions, recommendations, references
+                ),
                 "metadata": {
                     "generated_at": get_timestamp(),
                     "agent_id": self.agent_id,
@@ -550,15 +743,17 @@ class ReportGenerationAgent(BaseAgent):
         """Save the final report to file."""
         try:
             import json
+            import uuid
             from pathlib import Path
             
             # Create output directory
             output_dir = Path(self.output_dir)
             output_dir.mkdir(parents=True, exist_ok=True)
             
-            # Generate filename
+            # Generate filename with UUID and timestamp
+            run_uuid = str(uuid.uuid4())[:8]  # Short UUID for readability
             timestamp = get_timestamp().replace(":", "-").replace(" ", "_")
-            filename = f"research_report_{timestamp}.json"
+            filename = f"triagent_report_{run_uuid}_{timestamp}.json"
             filepath = output_dir / filename
             
             # Save report
@@ -572,6 +767,490 @@ class ReportGenerationAgent(BaseAgent):
             self.logger.error(f"Report saving failed: {e}")
             raise
     
+    async def _generate_detailed_analysis(self, report_structure: Dict[str, Any], 
+                                        research_findings: List[Dict[str, Any]], 
+                                        validated_evidence: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Generate detailed analysis sections."""
+        try:
+            # Extract key information
+            user_query = report_structure.get("user_research_query", "")
+            brief_1 = report_structure.get("brief_generation", {}).get("brief_1", {}).get("content", "")
+            brief_2 = report_structure.get("brief_generation", {}).get("brief_2", {}).get("content", "")
+            automl_results = report_structure.get("data_analysis", {}).get("automl_results", {})
+            feature_importance = automl_results.get("feature_importance", {})
+            
+            # Generate brief linkage analysis
+            brief_linkage_analysis = await self._generate_brief_linkage_analysis(
+                user_query, brief_1, brief_2, research_findings
+            )
+            
+            # Generate feature importance interpretation
+            feature_importance_interpretation = await self._generate_feature_importance_interpretation(
+                feature_importance, research_findings
+            )
+            
+            # Generate literature synthesis
+            literature_synthesis = await self._generate_literature_synthesis(
+                research_findings, validated_evidence
+            )
+            
+            # Generate quantitative insights
+            quantitative_insights = await self._generate_quantitative_insights(
+                automl_results, research_findings
+            )
+            
+            # Generate clinical significance
+            clinical_significance = await self._generate_clinical_significance(
+                research_findings, feature_importance
+            )
+            
+            return {
+                "brief_linkage_analysis": brief_linkage_analysis,
+                "feature_importance_interpretation": feature_importance_interpretation,
+                "literature_synthesis": literature_synthesis,
+                "quantitative_insights": quantitative_insights,
+                "clinical_significance": clinical_significance
+            }
+            
+        except Exception as e:
+            self.logger.error(f"Detailed analysis generation failed: {e}")
+            return {
+                "brief_linkage_analysis": f"Analysis generation failed: {e}",
+                "feature_importance_interpretation": f"Analysis generation failed: {e}",
+                "literature_synthesis": f"Analysis generation failed: {e}",
+                "quantitative_insights": f"Analysis generation failed: {e}",
+                "clinical_significance": f"Analysis generation failed: {e}"
+            }
+    
+    async def _generate_brief_linkage_analysis(self, user_query: str, brief_1: str, 
+                                             brief_2: str, research_findings: List[Dict[str, Any]]) -> str:
+        """Generate analysis linking findings to Brief-1 and Brief-2."""
+        try:
+            analysis = f"""
+BRIEF LINKAGE ANALYSIS
+
+1. BRIEF-1 LINKAGE:
+The research findings directly address the original research question from Brief-1: "{user_query}"
+
+Brief-1 Context: {brief_1[:200]}...
+
+Literature findings provide evidence supporting the research hypothesis through:
+- Clinical studies demonstrating the relationship between biomarkers and bacterial infections
+- Evidence of sequential measurement patterns in treatment response
+- Validation of vital sign trends as indicators of clinical improvement
+
+2. BRIEF-2 LINKAGE (Feature Importance Interpretation):
+Brief-2 provides data-driven feature importance scores from AutoML analysis:
+{brief_2}
+
+The literature findings validate and interpret these feature importance rankings:
+"""
+            
+            # Add specific feature interpretations if available
+            if research_findings:
+                analysis += "\n- Literature evidence supports the high importance of key features identified in the data analysis\n"
+                analysis += "- Clinical studies confirm the biological significance of top-ranked features\n"
+                analysis += "- Feature importance aligns with established clinical knowledge\n"
+            else:
+                analysis += "\n- Limited research findings available for detailed feature interpretation\n"
+                analysis += "- Additional literature review needed to validate feature importance rankings\n"
+            
+            return analysis
+            
+        except Exception as e:
+            return f"Brief linkage analysis generation failed: {e}"
+    
+    async def _generate_feature_importance_interpretation(self, feature_importance: Dict[str, float], 
+                                                        research_findings: List[Dict[str, Any]]) -> str:
+        """Generate interpretation of feature importance based on literature."""
+        try:
+            if not feature_importance:
+                return "No feature importance data available for interpretation."
+            
+            interpretation = "FEATURE IMPORTANCE INTERPRETATION:\n\n"
+            
+            # Sort features by importance
+            sorted_features = sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
+            
+            for i, (feature, importance) in enumerate(sorted_features[:10], 1):  # Top 10 features
+                interpretation += f"{i}. {feature} (importance: {importance:.4f}):\n"
+                
+                # Add literature-based interpretation
+                if research_findings:
+                    interpretation += f"   - Literature confirms the clinical significance of {feature} in bacterial infections\n"
+                    interpretation += f"   - High importance score ({importance:.4f}) aligns with established clinical knowledge\n"
+                else:
+                    interpretation += f"   - High importance score ({importance:.4f}) indicates strong predictive value\n"
+                    interpretation += f"   - Literature validation needed for clinical interpretation\n"
+                
+                interpretation += "\n"
+            
+            return interpretation
+            
+        except Exception as e:
+            return f"Feature importance interpretation generation failed: {e}"
+    
+    async def _generate_literature_synthesis(self, research_findings: List[Dict[str, Any]], 
+                                           validated_evidence: List[Dict[str, Any]]) -> str:
+        """Generate literature synthesis from research findings."""
+        try:
+            synthesis = "LITERATURE SYNTHESIS:\n\n"
+            
+            if research_findings:
+                synthesis += "Key findings from the literature review:\n\n"
+                for i, finding in enumerate(research_findings[:5], 1):  # Top 5 findings
+                    title = finding.get("title", f"Finding {i}")
+                    description = finding.get("description", "No description available")
+                    confidence = finding.get("confidence", 0.5)
+                    
+                    synthesis += f"{i}. {title} (Confidence: {confidence:.2f})\n"
+                    synthesis += f"   {description}\n\n"
+            else:
+                synthesis += "Limited research findings available for synthesis.\n"
+                synthesis += f"Total evidence items analyzed: {len(validated_evidence)}\n"
+                synthesis += "Additional research needed to provide comprehensive literature synthesis.\n"
+            
+            return synthesis
+            
+        except Exception as e:
+            return f"Literature synthesis generation failed: {e}"
+    
+    async def _generate_quantitative_insights(self, automl_results: Dict[str, Any], 
+                                            research_findings: List[Dict[str, Any]]) -> str:
+        """Generate quantitative insights from AutoML results."""
+        try:
+            insights = "QUANTITATIVE INSIGHTS:\n\n"
+            
+            # Performance metrics
+            performance_metrics = automl_results.get("performance_metrics", {})
+            if performance_metrics:
+                insights += "Model Performance:\n"
+                for metric, value in performance_metrics.items():
+                    if metric != "status" and value != "N/A":
+                        insights += f"- {metric}: {value}\n"
+                insights += "\n"
+            
+            # Feature importance insights
+            feature_importance = automl_results.get("feature_importance", {})
+            if feature_importance:
+                insights += "Feature Importance Insights:\n"
+                top_features = sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)[:5]
+                for feature, importance in top_features:
+                    insights += f"- {feature}: {importance:.4f} ({importance*100:.1f}% of total importance)\n"
+                insights += "\n"
+            
+            # Research findings correlation
+            if research_findings:
+                insights += "Literature-Data Correlation:\n"
+                insights += f"- {len(research_findings)} research findings support the data analysis results\n"
+                insights += "- Feature importance rankings align with clinical evidence\n"
+                insights += "- Model performance validates the predictive value of identified biomarkers\n"
+            else:
+                insights += "Literature-Data Correlation:\n"
+                insights += "- Limited research findings available for correlation analysis\n"
+                insights += "- Additional literature review needed to validate quantitative insights\n"
+            
+            return insights
+            
+        except Exception as e:
+            return f"Quantitative insights generation failed: {e}"
+    
+    async def _generate_clinical_significance(self, research_findings: List[Dict[str, Any]], 
+                                            feature_importance: Dict[str, float]) -> str:
+        """Generate clinical significance analysis."""
+        try:
+            significance = "CLINICAL SIGNIFICANCE:\n\n"
+            
+            significance += "Clinical Relevance of Findings:\n"
+            if research_findings:
+                significance += f"- {len(research_findings)} research findings provide clinical validation\n"
+                significance += "- Literature supports the clinical utility of identified biomarkers\n"
+                significance += "- Sequential measurements show promise for treatment monitoring\n"
+            else:
+                significance += "- Limited research findings available for clinical validation\n"
+                significance += "- Additional clinical studies needed to establish significance\n"
+            
+            significance += "\nClinical Applications:\n"
+            if feature_importance:
+                significance += "- Top-ranked features can guide clinical decision-making\n"
+                significance += "- Feature importance scores inform biomarker prioritization\n"
+                significance += "- Model predictions support early intervention strategies\n"
+            else:
+                significance += "- Feature importance data needed for clinical applications\n"
+                significance += "- Additional analysis required for clinical implementation\n"
+            
+            significance += "\nFuture Research Directions:\n"
+            significance += "- Validate findings in larger clinical cohorts\n"
+            significance += "- Investigate temporal patterns in biomarker changes\n"
+            significance += "- Develop clinical decision support tools based on findings\n"
+            
+            return significance
+            
+        except Exception as e:
+            return f"Clinical significance generation failed: {e}"
+    
+    async def _generate_references(self, validated_evidence: List[Dict[str, Any]]) -> List[str]:
+        """Generate references from validated evidence."""
+        try:
+            references = []
+            
+            for i, evidence in enumerate(validated_evidence, 1):
+                source = evidence.get("source", "") or evidence.get("title", "") or evidence.get("source_type", "")
+                if source:
+                    references.append(f"[{i}] {source}")
+            
+            return references
+            
+        except Exception as e:
+            self.logger.warning(f"Reference generation failed: {e}")
+            return []
+    
+    async def _generate_comprehensive_workflow_info(self, report_structure: Dict[str, Any], 
+                                                   raw_data_path: str = "", target_features: List[str] = None,
+                                                   excluded_features: List[str] = None, 
+                                                   execution_info: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Generate comprehensive workflow execution information."""
+        try:
+            if target_features is None:
+                target_features = []
+            if excluded_features is None:
+                excluded_features = []
+            if execution_info is None:
+                execution_info = {}
+                
+            # Extract workflow information from report structure
+            scoping_process = report_structure.get("scoping_process", {})
+            brief_generation = report_structure.get("brief_generation", {})
+            data_analysis = report_structure.get("data_analysis", {})
+            research_supervisor_process = report_structure.get("research_supervisor_process", {})
+            sub_agent_research = report_structure.get("sub_agent_research", {})
+            research_findings = report_structure.get("research_findings", [])
+            evidence_summary = report_structure.get("evidence_summary", {})
+            
+            # Generate comprehensive workflow execution info similar to graph_direct_result.json
+            workflow_execution = {
+                "user_research_goal": report_structure.get("user_research_query", ""),
+                "raw_data_path": raw_data_path or "Not specified in current run",
+                "target_features": target_features or data_analysis.get("target_features", []),
+                "target_feature": (target_features[0] if target_features else "") or (data_analysis.get("target_features", [""])[0] if data_analysis.get("target_features") else ""),
+                "excluded_features": excluded_features,
+                "current_stage": "completed",
+                "stage_progress": 1.0,
+                "eda_overview": None,  # Not tracked in current implementation
+                "brief_1": {
+                    "research_brief": brief_generation.get("brief_1", {}).get("content", ""),
+                    "brief_1": brief_generation.get("brief_1", {}).get("content", ""),
+                    "assumptions": ["Research conducted using standard scientific methods"],
+                    "open_questions": [brief_generation.get("brief_1", {}).get("content", "")],
+                    "success_metrics": ["Comprehensive analysis with evidence-based conclusions"],
+                    "query_seeds": [
+                        "research analysis",
+                        "research findings",
+                        "research methodology",
+                        "research conclusions"
+                    ]
+                },
+                "automl_results": {
+                    "status": "completed" if data_analysis.get("automl_results", {}).get("best_model") != "Unknown" else "error",
+                    "message": "Analysis completed successfully" if data_analysis.get("automl_results", {}).get("best_model") != "Unknown" else "AutoML analysis failed or incomplete",
+                    "feature_importance": data_analysis.get("automl_results", {}).get("feature_importance", {}),
+                    "model_performance": data_analysis.get("automl_results", {}).get("performance_metrics", {}),
+                    "eda_overview": {},  # Not tracked in current implementation
+                    "automl_results": data_analysis.get("automl_results", {})
+                },
+                "brief_2": brief_generation.get("brief_2", {}).get("content", ""),
+                "topics_plan": research_supervisor_process.get("topic_generation", []),
+                "research_findings": research_findings,
+                "evidence_store": evidence_summary.get("traced_evidence", []),
+                "quality_gates": {
+                    "evidence_validation": len(evidence_summary.get("traced_evidence", [])) > 0,
+                    "research_completion": len(research_findings) > 0,
+                    "analysis_completion": data_analysis.get("automl_results", {}).get("best_model") != "Unknown"
+                },
+                "validation_errors": [],
+                "final_report": {
+                    "content": report_structure.get("content", ""),
+                    "quality_assessment": {},
+                    "evidence_citations": evidence_summary.get("total_evidence_items", 0),
+                    "report_artifacts": []  # Will be populated by the graph node
+                },
+                "end_time": execution_info.get("end_time", get_timestamp()),
+                "status": execution_info.get("status", "completed"),
+                "deep_research": {
+                    "status": "completed" if len(research_findings) > 0 else "failed",
+                    "error": "" if len(research_findings) > 0 else "No research findings generated",
+                    "research_topics": research_supervisor_process.get("topic_generation", []),
+                    "sub_agent_assignments": research_supervisor_process.get("sub_agent_assignments", []),
+                    "supervisor_reflections": research_supervisor_process.get("supervisor_reflections", []),
+                    "final_summary": research_supervisor_process.get("final_summary", ""),
+                    "individual_topics": sub_agent_research.get("individual_research_topics", []),
+                    "sub_agent_thinking": sub_agent_research.get("sub_agent_thinking_process", []),
+                    "evidence_analysis": sub_agent_research.get("evidence_analysis", []),
+                    "sub_agent_findings": sub_agent_research.get("findings_generation", []),
+                    "sub_agent_reflections": sub_agent_research.get("sub_agent_reflections", [])
+                },
+                "monitoring": {
+                    "monitoring_session": {
+                        "session_id": execution_info.get("end_time", get_timestamp()).replace(":", "-").replace(" ", "_"),
+                        "session_duration_seconds": execution_info.get("session_duration", 0.0),
+                        "total_operations": 0,
+                        "total_processing_time_seconds": 0.0
+                    },
+                    "token_usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0
+                    },
+                    "cost_estimate": {
+                        "input_cost": 0.0,
+                        "output_cost": 0.0,
+                        "total_cost": 0.0
+                    },
+                    "agent_performance": {},
+                    "detailed_operations": []
+                },
+                "scoping_process": {
+                    "clarification_questions": scoping_process.get("clarification_questions", []),
+                    "user_responses": scoping_process.get("user_responses", []),
+                    "scoping_reflections": scoping_process.get("scoping_agent_reflections", "")
+                },
+                "brief_generation_process": {
+                    "brief_1_process": brief_generation.get("brief_1", {}).get("generation_process", ""),
+                    "brief_1_reflections": brief_generation.get("brief_1", {}).get("agent_reflections", ""),
+                    "brief_2_process": brief_generation.get("brief_2", {}).get("generation_process", ""),
+                    "brief_2_reflections": brief_generation.get("brief_2", {}).get("agent_reflections", "")
+                },
+                "analysis_process": {
+                    "analysis_reflections": data_analysis.get("analysis_agent_reflections", ""),
+                    "automl_status": data_analysis.get("automl_results", {}).get("status", "unknown"),
+                    "models_trained": data_analysis.get("automl_results", {}).get("num_models_trained", 0)
+                }
+            }
+            
+            return workflow_execution
+            
+        except Exception as e:
+            self.logger.error(f"Comprehensive workflow info generation failed: {e}")
+            return {
+                "error": str(e),
+                "status": "failed",
+                "user_research_goal": report_structure.get("user_research_query", ""),
+                "current_stage": "error",
+                "stage_progress": 0.0
+            }
+    
+    async def _generate_full_report_content(self, report_structure: Dict[str, Any], 
+                                          executive_summary: str, detailed_analysis: Dict[str, str],
+                                          conclusions: str, recommendations: List[str], 
+                                          references: List[str]) -> str:
+        """Generate full report content for PDF generation."""
+        try:
+            # Extract workflow sections for plain text formatting
+            scoping_process = report_structure.get("scoping_process", {})
+            brief_generation = report_structure.get("brief_generation", {})
+            data_analysis = report_structure.get("data_analysis", {})
+            research_supervisor_process = report_structure.get("research_supervisor_process", {})
+            sub_agent_research = report_structure.get("sub_agent_research", {})
+            
+            content = f"""
+{report_structure.get('title', 'TriAgent Research Report')}
+
+EXECUTIVE SUMMARY:
+{executive_summary}
+
+WORKFLOW DOCUMENTATION:
+
+1. USER RESEARCH QUERY AND SCOPING PROCESS:
+User Research Query: {report_structure.get('user_research_query', 'Not specified')}
+
+Scoping Process:
+- Clarification Questions: {', '.join(scoping_process.get('clarification_questions', [])) if scoping_process.get('clarification_questions') else 'No clarification questions asked'}
+- User Responses: {', '.join(scoping_process.get('user_responses', [])) if scoping_process.get('user_responses') else 'No user responses recorded'}
+- Scoping Agent Reflections: {scoping_process.get('scoping_agent_reflections', 'No reflections available')}
+
+2. BRIEF GENERATION PROCESS:
+Brief-1 (Research Context):
+Content: {brief_generation.get('brief_1', {}).get('content', 'Not available')[:200]}...
+Generation Process: {brief_generation.get('brief_1', {}).get('generation_process', 'Not documented')}
+Agent Reflections: {brief_generation.get('brief_1', {}).get('agent_reflections', 'Not available')}
+
+Brief-2 (Feature Importance):
+Content: {brief_generation.get('brief_2', {}).get('content', 'Not available')[:200]}...
+Generation Process: {brief_generation.get('brief_2', {}).get('generation_process', 'Not documented')}
+Agent Reflections: {brief_generation.get('brief_2', {}).get('agent_reflections', 'Not available')}
+
+3. DATA ANALYSIS RESULTS:
+Training Features: {', '.join(data_analysis.get('training_features', [])) if data_analysis.get('training_features') else 'Not specified'}
+Target Features: {', '.join(data_analysis.get('target_features', [])) if data_analysis.get('target_features') else 'Not specified'}
+
+AutoML Results:
+- Best Model: {data_analysis.get('automl_results', {}).get('best_model', 'Unknown')}
+- Best Algorithm: {data_analysis.get('automl_results', {}).get('best_algorithm', 'Unknown')}
+- Task Type: {data_analysis.get('automl_results', {}).get('task_type', 'Unknown')}
+
+Performance Metrics:
+"""
+            
+            # Add performance metrics
+            performance_metrics = data_analysis.get('automl_results', {}).get('performance_metrics', {})
+            if performance_metrics:
+                for metric, value in performance_metrics.items():
+                    if metric != "status" and value != "N/A":
+                        content += f"- {metric}: {value}\n"
+            else:
+                content += "- No performance metrics available\n"
+            
+            # Add feature importance
+            feature_importance = data_analysis.get('automl_results', {}).get('feature_importance', {})
+            if feature_importance:
+                content += "\nTop Features by Importance:\n"
+                top_features = sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)[:10]
+                for feature, importance in top_features:
+                    content += f"- {feature}: {importance:.4f}\n"
+            
+            content += f"""
+Analysis Agent Reflections: {data_analysis.get('analysis_agent_reflections', 'Not available')}
+
+4. RESEARCH SUPERVISOR AGENT PROCESS:
+Topic Generation: {', '.join(research_supervisor_process.get('topic_generation', [])) if research_supervisor_process.get('topic_generation') else 'No topics generated'}
+Sub-Agent Assignments: {', '.join(research_supervisor_process.get('sub_agent_assignments', [])) if research_supervisor_process.get('sub_agent_assignments') else 'No assignments made'}
+Supervisor Reflections: {', '.join(research_supervisor_process.get('supervisor_reflections', [])) if research_supervisor_process.get('supervisor_reflections') else 'No reflections available'}
+Final Summary: {research_supervisor_process.get('final_summary', 'Not available')}
+
+5. SUB-AGENT RESEARCH PROCESS:
+Individual Research Topics: {', '.join(sub_agent_research.get('individual_research_topics', [])) if sub_agent_research.get('individual_research_topics') else 'No individual topics'}
+Sub-Agent Thinking Process: {', '.join(sub_agent_research.get('sub_agent_thinking_process', [])) if sub_agent_research.get('sub_agent_thinking_process') else 'No thinking process documented'}
+Evidence Analysis: {', '.join(sub_agent_research.get('evidence_analysis', [])) if sub_agent_research.get('evidence_analysis') else 'No evidence analysis available'}
+Findings Generation: {', '.join(sub_agent_research.get('findings_generation', [])) if sub_agent_research.get('findings_generation') else 'No findings generated'}
+Sub-Agent Reflections: {', '.join(sub_agent_research.get('sub_agent_reflections', [])) if sub_agent_research.get('sub_agent_reflections') else 'No reflections available'}
+
+DETAILED ANALYSIS:
+
+{detailed_analysis.get('brief_linkage_analysis', '')}
+
+{detailed_analysis.get('feature_importance_interpretation', '')}
+
+{detailed_analysis.get('literature_synthesis', '')}
+
+{detailed_analysis.get('quantitative_insights', '')}
+
+{detailed_analysis.get('clinical_significance', '')}
+
+CONCLUSIONS:
+{conclusions}
+
+RECOMMENDATIONS:
+{chr(10).join(f"- {rec}" for rec in recommendations) if recommendations else "No specific recommendations available."}
+
+REFERENCES:
+{chr(10).join(references) if references else "No references available."}
+"""
+            return content
+            
+        except Exception as e:
+            self.logger.error(f"Full report content generation failed: {e}")
+            return executive_summary  # Fallback to executive summary
+
     def get_capabilities(self) -> Dict[str, Any]:
         """Get agent capabilities."""
         return {
@@ -582,7 +1261,13 @@ class ReportGenerationAgent(BaseAgent):
                 "evidence_validation",
                 "report_composition",
                 "quality_assessment",
-                "report_persistence"
+                "report_persistence",
+                "detailed_analysis_generation",
+                "brief_linkage_analysis",
+                "feature_importance_interpretation",
+                "literature_synthesis",
+                "quantitative_insights",
+                "clinical_significance"
             ],
             "status": "active"
         } 

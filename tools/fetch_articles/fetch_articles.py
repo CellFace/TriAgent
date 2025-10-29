@@ -35,14 +35,29 @@ try:
 except ImportError:
     print("⚠️  python-dotenv not available, environment variables may not be loaded")
 
-# Import paperscraper modules
-try:
-    from paperscraper import pdf
-    from paperscraper.pdf import save_pdf_from_dump
-    PAPERSCRAPER_AVAILABLE = True
-except ImportError as e:
-    PAPERSCRAPER_AVAILABLE = False
-    print(f"Warning: paperscraper not available: {e}")
+# Import paperscraper modules lazily
+PAPERSCRAPER_AVAILABLE = None
+_pdf_module = None
+_save_pdf_from_dump_func = None
+
+def _ensure_paperscraper():
+    """Ensure paperscraper is initialized (lazy loading)."""
+    global PAPERSCRAPER_AVAILABLE, _pdf_module, _save_pdf_from_dump_func
+    
+    if PAPERSCRAPER_AVAILABLE is None:
+        try:
+            from paperscraper import pdf
+            from paperscraper.pdf import save_pdf_from_dump
+            PAPERSCRAPER_AVAILABLE = True
+            _pdf_module = pdf
+            _save_pdf_from_dump_func = save_pdf_from_dump
+        except ImportError as e:
+            PAPERSCRAPER_AVAILABLE = False
+            _pdf_module = None
+            _save_pdf_from_dump_func = None
+            print(f"Warning: paperscraper not available: {e}")
+    
+    return PAPERSCRAPER_AVAILABLE
 
 
 class ArticleResult(TypedDict):
@@ -91,7 +106,7 @@ class FullTextDownloader:
             self.logger.addHandler(handler)
         
         # Check paperscraper availability
-        if not PAPERSCRAPER_AVAILABLE:
+        if not _ensure_paperscraper():
             self.logger.error("paperscraper library is not available")
             raise ImportError("paperscraper library is required but not installed")
         
@@ -169,7 +184,7 @@ class FullTextDownloader:
             
             try:
                 # Use paperscraper to download PDF
-                save_pdf_from_dump(
+                _save_pdf_from_dump_func(
                     str(temp_dump_file),
                     pdf_path=str(pdf_dir),
                     key_to_save='doi'
@@ -377,7 +392,7 @@ class FullTextDownloader:
             
             try:
                 # Use paperscraper to download PDF
-                save_pdf_from_dump(
+                _save_pdf_from_dump_func(
                     str(temp_dump_file),
                     pdf_path=str(pdf_dir),
                     key_to_save='doi'

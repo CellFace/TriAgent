@@ -32,9 +32,13 @@ class Configuration(BaseModel):
     compression_temperature: float = Field(default=0.1)
     final_report_temperature: float = Field(default=0.1)
 
+    # Reproducibility seeds
+    automl_seed: int = Field(default=42)
+    llm_seed: int = Field(default=42)
+
     # Iteration and concurrency controls
     max_researcher_iterations: int = Field(default=6)
-    max_concurrent_research_units: int = Field(default=3)
+    max_concurrent_research_units: int = Field(default=5)
 
     # Behavior flags
     allow_clarification: bool = Field(default=True)
@@ -64,6 +68,9 @@ def _env_override(cfg: Configuration) -> Configuration:
         "TRIAGENT_MAX_CONCURRENT_UNITS": ("max_concurrent_research_units", int),
         # removed max_react_tool_calls
         "TRIAGENT_ALLOW_CLARIFICATION": ("allow_clarification", lambda v: str(v).lower() in {"1","true","yes"}),
+        # Reproducibility
+        "TRIAGENT_AUTOML_SEED": ("automl_seed", int),
+        "TRIAGENT_LLM_SEED": ("llm_seed", int),
     }
     data = cfg.dict()
     for env_key, (field, caster) in mapping.items():

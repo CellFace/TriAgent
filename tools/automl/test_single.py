@@ -3,12 +3,13 @@
 Simple test script for model artifact manager
 """
 
+from pathlib import Path
 import sys
 import os
-sys.path.append('/Users/keremdelikoyun/Desktop/TriAgent')
+sys.path.append('str(Path(__file__).parent.parent.parent.parent)')
 
-from framework.triagent_framework.tools.automl.tracking.model_artifact_manager import ModelArtifactManager
-from framework.triagent_framework.tools.automl.config import EnhancedAutoMLConfig
+from tools.automl.tracking.model_artifact_manager import ModelArtifactManager
+from tools.automl.config import EnhancedAutoMLConfig
 
 def test_model_artifact_manager():
     """Test model artifact saving functionality"""
@@ -18,7 +19,7 @@ def test_model_artifact_manager():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")'
         )
         
         # Initialize manager

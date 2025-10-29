@@ -17,6 +17,10 @@ from langgraph.types import Command, interrupt
 from langchain_core.messages import HumanMessage
 
 from .state import TriAgentState, ScopingState, DataAnalysisState, ReportGenerationState, DeepResearchState
+try:
+    from ..core.utils import get_timestamp
+except ImportError:
+    from core.utils import get_timestamp
 
 
 class WorkflowNodes:
@@ -235,7 +239,7 @@ class WorkflowNodes:
             self.logger.info("Performing AutoML analysis using integrated runner...")
             
             # Import the AutoML runner function
-            from triagent_framework.tools.automl.automl_runner import run_automl_analysis
+            from tools.automl.automl_runner import run_automl_analysis
             
             # Get the target feature name from the target feature index
             target_feature_name = None
@@ -428,7 +432,7 @@ class WorkflowNodes:
             os.environ["TRIAGENT_RAG_SINGLE_PROCESS"] = os.environ.get("TRIAGENT_RAG_SINGLE_PROCESS", "1")
 
             # Optionally stream partial results into a file during run
-            results_dir = Path("framework/triagent_framework/agents/open_research")
+            results_dir = Path("agents/open_research")
             results_dir.mkdir(parents=True, exist_ok=True)
             partial_path = results_dir / "results.json"
             os.environ["TRIAGENT_RESULTS_PATH"] = str(partial_path.resolve())
@@ -437,14 +441,16 @@ class WorkflowNodes:
             result = None
             agent = self.agents.get("deep_research")
             if agent is not None:
+                mode_str = "supervised" if agent.__class__.__name__ == "DeepResearchAgentSupervised" else "baseline"
+                self.logger.info(f"🔬 Deep Research mode: {mode_str}")
                 result = await agent.process({
                     "user_goal": user_goal,
                     "brief_1": brief_1,
                     "brief_2": brief_2,
+                    "tools": self.tools,
                 })
             else:
-                from triagent_framework.agents.open_research.deep_researcher import run_research as _run_research
-                result = _run_research(user_goal)
+                raise RuntimeError("DeepResearchAgentSupervised is required; baseline open_research path is disabled")
 
             # Normalize structure and update state
             deep_state: DeepResearchState = DeepResearchState(
@@ -501,6 +507,13 @@ class WorkflowNodes:
                         })
             
             state["evidence_store"] = evidence_store
+            # Persist debug artifact and topics for examination
+            try:
+                if isinstance(result, dict) and result.get("debug"):
+                    state["topics_plan"] = result.get("topics_plan", state.get("topics_plan"))
+                    state["deep_research_debug"] = result.get("debug")
+            except Exception:
+                pass
             
             self.logger.info("✅ Deep Research stage completed successfully")
             self.logger.info(f"📚 Assigned topics: {len(deep_state.get('assigned_topics', []))}")
@@ -532,7 +545,9 @@ class WorkflowNodes:
             
             # Locate latest AutoML artifacts directory
             from pathlib import Path
-            automl_root = Path("/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl")
+            # Use relative paths from framework root
+            framework_root = Path(__file__).parent.parent
+            automl_root = framework_root / "data" / "automl"
             latest_automl_dir = None
             automl_artifacts: list[str] = []
             if automl_root.exists():
@@ -544,8 +559,8 @@ class WorkflowNodes:
                         automl_artifacts.extend([str(p) for p in latest_automl_dir.rglob(ext)])
             
             # Trace evidence sources to local files and vector DB
-            fetched_root = Path("/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/fetched_full_text")
-            vector_db_root = Path("/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/vector_databases")
+            fetched_root = framework_root / "data" / "fetched_full_text"
+            vector_db_root = framework_root / "data" / "vector_databases"
             traced_evidence = []
             for item in evidence_store or []:
                 doi = (item.get("metadata", {}) or {}).get("doi", "") or item.get("doi", "")
@@ -582,10 +597,41 @@ class WorkflowNodes:
             elif isinstance(brief_1, str):
                 brief_1_text = brief_1
 
+            # Extract workflow information from state
+            workflow_info = {
+                "scoping_info": {
+                    "questions": [state.get("clarification_question", "")] if state.get("clarification_question") else [],
+                    "responses": [state.get("user_clarification_response", "")] if state.get("user_clarification_response") else [],
+                    "reflections": "Scoping agent identified key clarification needs for the research query."
+                },
+                "brief_generation": {
+                    "brief_1_process": "Brief-1 generated from user query and clarification responses",
+                    "brief_1_reflections": "Research context established based on user requirements",
+                    "brief_2_process": "Brief-2 generated from AutoML feature importance analysis",
+                    "brief_2_reflections": "Data-driven feature importance scores extracted from model analysis"
+                },
+                "analysis_info": {
+                    "reflections": "AutoML analysis completed with comprehensive model training and feature importance extraction"
+                },
+                "supervisor_info": {
+                    "topics": state.get("deep_research", {}).get("research_topics", []),
+                    "assignments": state.get("deep_research", {}).get("sub_agent_assignments", []),
+                    "reflections": state.get("deep_research", {}).get("supervisor_reflections", []),
+                    "final_summary": state.get("deep_research", {}).get("final_summary", "")
+                },
+                "sub_agent_info": {
+                    "topics": state.get("deep_research", {}).get("individual_topics", []),
+                    "thinking_process": state.get("deep_research", {}).get("sub_agent_thinking", []),
+                    "evidence_analysis": state.get("deep_research", {}).get("evidence_analysis", []),
+                    "findings": state.get("deep_research", {}).get("sub_agent_findings", []),
+                    "reflections": state.get("deep_research", {}).get("sub_agent_reflections", [])
+                }
+            }
+
             report_result = await self.agents["report_generation"].process({
                 "report_type": "comprehensive",
                 "analysis_results": state.get("automl_results", {}) or {},
-                "grounding_results": state.get("deep_research", {}) or {},
+                "grounding_results": workflow_info,  # Pass workflow info as grounding_results
                 "retrieved_data": evidence_store or [],
                 "context": {
                     "user_goal": state.get("user_research_goal", ""),
@@ -598,6 +644,15 @@ class WorkflowNodes:
                     "automl_artifacts_dir": str(latest_automl_dir) if latest_automl_dir else "",
                     "automl_artifacts": automl_artifacts,
                     "traced_evidence": traced_evidence,
+                    "raw_data_path": state.get("raw_data_path", ""),
+                    "target_features": state.get("target_features", []),
+                    "excluded_features": state.get("excluded_features", []),
+                    "execution_info": {
+                        "start_time": state.get("start_time", ""),
+                        "end_time": get_timestamp(),
+                        "session_duration": 0.0,  # Will be calculated
+                        "status": "completed"
+                    }
                 },
                 "use_critic": False,
                 "check_hallucination": False,
@@ -625,14 +680,24 @@ class WorkflowNodes:
             # Best-effort export to PDF from sections
             report_artifacts: list[str] = []
             try:
-                from reportlab.lib.pagesizes import A4
-                from reportlab.pdfgen import canvas
-                from reportlab.lib.units import cm
-                from reportlab.lib.utils import ImageReader
-                from PIL import Image
-                reports_dir = Path("/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/reports")
+                # Try to import PDF generation libraries
+                try:
+                    from reportlab.lib.pagesizes import A4
+                    from reportlab.pdfgen import canvas
+                    from reportlab.lib.units import cm
+                    from reportlab.lib.utils import ImageReader
+                    from PIL import Image
+                except ImportError as import_error:
+                    raise ImportError(f"PDF generation libraries not available: {import_error}")
+                reports_dir = framework_root / "reports"
                 reports_dir.mkdir(exist_ok=True)
-                pdf_path = reports_dir / "triagent_report.pdf"
+                
+                # Generate PDF filename with UUID and timestamp
+                import uuid
+                run_uuid = str(uuid.uuid4())[:8]  # Short UUID for readability
+                timestamp = get_timestamp().replace(":", "-").replace(" ", "_")
+                pdf_filename = f"triagent_report_{run_uuid}_{timestamp}.pdf"
+                pdf_path = reports_dir / pdf_filename
                 c = canvas.Canvas(str(pdf_path), pagesize=A4)
                 width, height = A4
                 y = height - 2*cm

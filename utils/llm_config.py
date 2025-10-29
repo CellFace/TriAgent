@@ -16,6 +16,7 @@ from pathlib import Path
 import boto3
 from openai import OpenAI
 from langchain_openai import ChatOpenAI
+from langchain_anthropic import ChatAnthropic
 from langchain_aws import ChatBedrock
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage, BaseMessage
@@ -40,6 +41,14 @@ except ImportError:
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Central reproducibility seed
+try:
+    from core.configuration import load_configuration  # type: ignore
+    _CFG = load_configuration()
+    _LLM_SEED = int(getattr(_CFG, "llm_seed", 42))
+except Exception:
+    _LLM_SEED = 42
 
 
 @dataclass
@@ -124,7 +133,7 @@ class LLMManager:
                 name="claude-4-sonnet",
                 provider="bedrock",
                 model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
-                max_tokens=65536,  # Actual Bedrock API limit (from error message)
+                max_tokens=30000,  # Reduced from 65536 to avoid token limit errors
                 temperature=0.1,
                 inference_profile_arn="arn:aws:bedrock:us-east-1:163323655172:inference-profile/us.anthropic.claude-sonnet-4-20250514-v1:0"
             ),
@@ -152,6 +161,53 @@ class LLMManager:
                 max_tokens=128000,
                 temperature=0.1
             )
+        ,
+            # Added mappings for requested Bedrock models
+            LLMConfig(
+                name="meta.llama3-1-70b-instruct-v1:0",
+                provider="bedrock",
+                model_id="meta.llama3-1-70b-instruct-v1:0",
+                max_tokens=32000,
+                temperature=0.1,
+            ),
+            LLMConfig(
+                name="deepseek.r1-v1:0",
+                provider="bedrock",
+                model_id="us.deepseek.r1-v1:0",
+                max_tokens=32000,
+                temperature=0.1,
+            ),
+            LLMConfig(
+                name="openai.gpt-oss-20b-1:0",
+                provider="bedrock",
+                model_id="openai.gpt-oss-20b-1:0",
+                max_tokens=128000,
+                temperature=0.1,
+            )
+        ]
+        # Direct Anthropic (via langchain-anthropic)
+        anthropic_models = [
+            LLMConfig(
+                name="claude-3-5-sonnet-20241022",
+                provider="anthropic",
+                model_id="claude-3-5-sonnet-20241022",
+                max_tokens=4096,
+                temperature=0.1,
+            ),
+            LLMConfig(
+                name="claude-3-7-sonnet-20250219",
+                provider="anthropic",
+                model_id="claude-3-7-sonnet-20250219",
+                max_tokens=4096,
+                temperature=0.1,
+            ),
+            LLMConfig(
+                name="claude-sonnet-4-20250514",
+                provider="anthropic",
+                model_id="claude-sonnet-4-20250514",
+                max_tokens=30000,
+                temperature=0.1,
+            ),
         ]
         # OpenAI Models
         openai_models = [
@@ -193,7 +249,7 @@ class LLMManager:
         ]
         
         # Add all models to registry
-        for model in bedrock_models + openai_models:
+        for model in bedrock_models + anthropic_models + openai_models:
             self.registry.add_model(model)
 
     def _compute_effective_max_tokens(self, model_id: str, provider: str, requested: Optional[int]) -> Optional[int]:
@@ -319,7 +375,8 @@ class LLMManager:
         if config_copy.provider == "bedrock":
             # Choose region-specific client
             # Default all Bedrock models to us-east-1, except the OSS model which must use us-west-2
-            region = "us-east-1"
+            region = os.getenv("AWS_REGION", "us-east-1")
+            # Some OSS OpenAI models on Bedrock are only in us-west-2
             if config_copy.model_id == "openai.gpt-oss-120b-1:0" or config_copy.model_id.startswith("openai."):
                 region = "us-west-2"
             bedrock_client = self.bedrock_clients_by_region.get(region)
@@ -379,6 +436,8 @@ class LLMManager:
                     model_kwargs=model_kwargs,
                 )
             # Default: route by concrete model_id
+            # Bedrock ChatBedrock does not support a 'seed' parameter today; reproducibility
+            # is governed by temperature and prompts. We still centralize seed for OpenAI.
             return ChatBedrock(
                 client=bedrock_client,
                 model_id=config_copy.model_id,
@@ -396,6 +455,18 @@ class LLMManager:
                 temperature=temperature,
                 max_retries=config_copy.max_retries,
                 timeout=config_copy.timeout,
+                seed=_LLM_SEED,
+                stream_usage=True,  # Enable stream_usage for accurate token tracking
+            )
+        elif config_copy.provider == "anthropic":
+            # Direct Anthropic via langchain-anthropic. Requires ANTHROPIC_API_KEY in environment.
+            eff = self._compute_effective_max_tokens(config_copy.model_id, "bedrock", config_copy.max_tokens)
+            return ChatAnthropic(
+                model=config_copy.model_id,
+                max_tokens=eff,
+                temperature=config_copy.temperature,
+                timeout=config_copy.timeout,
+                max_retries=config_copy.max_retries,
             )
         else:
             raise ValueError(f"Unsupported provider: {config_copy.provider}")
@@ -422,6 +493,8 @@ class LLMManager:
                 messages.append(SystemMessage(content=system_prompt))
             messages.append(HumanMessage(content=prompt))
             
+            # Note: LangChain Chat models may not universally support seed; where supported (e.g., OpenAI beta),
+            # pass it via model kwargs or request options. We include it in model instantiation when possible.
             response = llm.invoke(messages)
             return response.content
             
@@ -516,9 +589,11 @@ llm_manager = LLMManager()
 # Convenience functions for easy usage across the framework
 def get_llm(model_name: str, **kwargs) -> BaseChatModel:
     """Get an LLM instance by name."""
-    # Handle provider:model format (e.g., "openai:gpt-4o" -> "gpt-4o")
+    # Handle provider:model format ONLY for known providers to avoid breaking Bedrock IDs with ':'
     if ":" in model_name:
-        model_name = model_name.split(":", 1)[1]
+        prefix = model_name.split(":", 1)[0]
+        if prefix in {"openai", "anthropic"}:
+            model_name = model_name.split(":", 1)[1]
     return llm_manager.get_llm(model_name, **kwargs)
 
 

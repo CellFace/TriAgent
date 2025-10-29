@@ -100,6 +100,11 @@ class ProjectPaths:
     
     def get_env_file(self) -> Path:
         """Get .env file path"""
+        # First try the framework directory (triagent_final)
+        framework_env = self.framework_root / ".env"
+        if framework_env.exists():
+            return framework_env
+        # Fallback to project root
         return self.project_root / ".env"
     
     def get_tools_dir(self) -> Path:

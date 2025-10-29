@@ -14,15 +14,26 @@ from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
 from .base_agent import BaseAgent, AgentConfig
-from core.configuration import load_configuration
-from graph.state import ScopingState, Brief1
-from core import (
-    clarify_with_user_instructions, 
-    transform_messages_into_research_topic_prompt,
-    scoping_agent_system_prompt,
-    get_today_str, 
-    get_timestamp
-)
+try:
+    from ..core.configuration import load_configuration
+    from ..graph.state import ScopingState, Brief1
+    from ..core import (
+        clarify_with_user_instructions, 
+        transform_messages_into_research_topic_prompt,
+        scoping_agent_system_prompt,
+        get_today_str, 
+        get_timestamp
+    )
+except ImportError:
+    from core.configuration import load_configuration
+    from graph.state import ScopingState, Brief1
+    from core import (
+        clarify_with_user_instructions, 
+        transform_messages_into_research_topic_prompt,
+        scoping_agent_system_prompt,
+        get_today_str, 
+        get_timestamp
+    )
 
 
 class ClarificationResponse(BaseModel):

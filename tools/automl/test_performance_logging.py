@@ -3,9 +3,10 @@
 Test script for performance logging functionality
 """
 
+from pathlib import Path
 import sys
 import os
-sys.path.append('/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/tools/automl')
+sys.path.append('str(Path(__file__).parent.parent.parent.parent)/framework/triagent_framework/tools/automl')
 
 from tracking.performance_logger import PerformanceLogger
 from config import EnhancedAutoMLConfig
@@ -18,7 +19,7 @@ def test_performance_logging():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")'
         )
         
         # Initialize performance logger

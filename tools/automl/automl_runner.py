@@ -21,59 +21,22 @@ import logging
 from pathlib import Path
 from typing import List, Dict, Any
 
+# Pull central seed for reproducibility
+try:
+    from core.configuration import load_configuration  # type: ignore
+    _CFG = load_configuration()
+    _DEFAULT_AUTOML_SEED = int(getattr(_CFG, "automl_seed", 42))
+except Exception:
+    _DEFAULT_AUTOML_SEED = 42
+
 
 def _import_automl_pipeline():
     """Import AutoMLPipeline with a robust fallback path-based import."""
-    # Ensure the repository's framework directory is on sys.path so that
-    # "triagent_framework" becomes importable as a top-level package.
     try:
-        import sys as _sys
-        framework_dir = Path(__file__).resolve().parents[2]  # .../framework
-        if str(framework_dir) not in _sys.path:
-            _sys.path.insert(0, str(framework_dir))
-    except Exception:
-        pass
-
-    try:
-        from triagent_framework.tools.automl.main import AutoMLPipeline  # type: ignore
+        from tools.automl.main import AutoMLPipeline  # type: ignore
         return AutoMLPipeline
-    except Exception:
-        # Advanced fallback: fabricate package hierarchy so relative imports in main.py work
-        import types as _types
-        import sys as _sys
-        here = Path(__file__).resolve().parent
-        framework_pkg_dir = here.parents[2] / "triagent_framework"
-        tools_pkg_dir = framework_pkg_dir / "tools"
-        automl_pkg_dir = tools_pkg_dir / "automl"
-
-        # Insert synthetic packages if not already present
-        if "triagent_framework" not in _sys.modules:
-            tri_pkg = _types.ModuleType("triagent_framework")
-            tri_pkg.__path__ = [str(framework_pkg_dir)]  # type: ignore[attr-defined]
-            _sys.modules["triagent_framework"] = tri_pkg
-        if "triagent_framework.tools" not in _sys.modules:
-            tools_pkg = _types.ModuleType("triagent_framework.tools")
-            tools_pkg.__path__ = [str(tools_pkg_dir)]  # type: ignore[attr-defined]
-            tools_pkg.__package__ = "triagent_framework"
-            _sys.modules["triagent_framework.tools"] = tools_pkg
-        if "triagent_framework.tools.automl" not in _sys.modules:
-            automl_pkg = _types.ModuleType("triagent_framework.tools.automl")
-            automl_pkg.__path__ = [str(automl_pkg_dir)]  # type: ignore[attr-defined]
-            automl_pkg.__package__ = "triagent_framework.tools"
-            _sys.modules["triagent_framework.tools.automl"] = automl_pkg
-
-        # Load main.py under the fully-qualified package name
-        main_py = automl_pkg_dir / "main.py"
-        if main_py.exists():
-            import importlib.util
-            fqmn = "triagent_framework.tools.automl.main"
-            spec = importlib.util.spec_from_file_location(fqmn, str(main_py))
-            module = importlib.util.module_from_spec(spec)
-            module.__package__ = "triagent_framework.tools.automl"  # for relative imports
-            assert spec and spec.loader
-            _sys.modules[fqmn] = module
-            spec.loader.exec_module(module)  # type: ignore[attr-defined]
-            return getattr(module, "AutoMLPipeline")
+    except Exception as e:
+        print(f"Failed to import AutoMLPipeline: {e}")
         raise
 
 
@@ -140,15 +103,24 @@ def _probe_h2o_startup():
             h2o.cluster().status()
             return True, None
         except:
-            # Try to initialize H2O with minimal settings
-            h2o.init(nthreads=1, max_mem_size="1G", port=54321, strict_version_check=False)
-            return True, None
+            # Clean any stale cluster on 54321 and start fresh with more memory
+            try:
+                h2o.shutdown(prompt=False)
+            except Exception:
+                pass
+            try:
+                h2o.init(nthreads=1, max_mem_size="4G", port=54321, strict_version_check=False)
+                return True, None
+            except Exception:
+                # Retry with random port
+                h2o.init(nthreads=1, max_mem_size="4G", port=None, strict_version_check=False)
+                return True, None
     except Exception as e:
         return False, str(e)
 
 def run_automl_analysis(data_path: str, target_feature: str, excluded_features: List[str] = None, 
                        task_type: str = "auto", output_dir: str = None, max_models: int = None,
-                       max_runtime_secs: int = None, seed: int = 42, log_level: str = "INFO",
+                       max_runtime_secs: int = None, seed: int = None, log_level: str = "INFO",
                        mlflow: bool = False) -> Dict[str, Any]:
     """
     Programmatic interface for AutoML analysis - designed for graph integration.
@@ -213,8 +185,9 @@ def run_automl_analysis(data_path: str, target_feature: str, excluded_features: 
             pipeline_kwargs['max_models'] = max_models
         if max_runtime_secs is not None:
             pipeline_kwargs['time_budget_secs'] = max_runtime_secs
-        if seed is not None:
-            pipeline_kwargs['seed'] = seed
+        # Choose seed (config default if not provided)
+        eff_seed = _DEFAULT_AUTOML_SEED if seed is None else seed
+        pipeline_kwargs['seed'] = eff_seed
         if mlflow:
             pipeline_kwargs['mlflow_enabled'] = True
         pipeline = AutoMLPipeline(**pipeline_kwargs)
@@ -485,7 +458,7 @@ def main():
     parser.add_argument("--output_dir", default=None, help="Override AutoML output directory")
     parser.add_argument("--max_models", type=int, default=None, help="Limit number of models for H2O AutoML")
     parser.add_argument("--max_runtime_secs", type=int, default=None, help="Time budget for H2O AutoML")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed (defaults to config automl_seed)")
     parser.add_argument("--log_level", default="INFO", choices=["DEBUG","INFO","WARNING","ERROR"], help="Logging level")
     parser.add_argument("--mlflow", action="store_true", help="Enable MLflow tracking")
     args = parser.parse_args()

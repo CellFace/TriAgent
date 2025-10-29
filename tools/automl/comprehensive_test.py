@@ -48,7 +48,7 @@ def test_hyperparameter_tuning():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl',
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")',
             hp_search_iterations=10,
             nfolds=3,
             seed=42
@@ -58,7 +58,7 @@ def test_hyperparameter_tuning():
         tuner = HyperparameterTuner(config)
         
         # Load test data
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl/full_production_balanced_data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "automl")/full_production_balanced_data.csv"
         if not os.path.exists(data_path):
             logger.error(f"Test data not found: {data_path}")
             return False
@@ -106,7 +106,7 @@ def test_explainability():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")'
         )
         
         # Initialize explainer
@@ -148,7 +148,7 @@ def test_model_artifact_manager():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")'
         )
         
         # Initialize manager
@@ -186,7 +186,7 @@ def test_performance_logger():
     try:
         # Create configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl'
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")'
         )
         
         # Initialize logger
@@ -243,7 +243,7 @@ def test_integration_pipeline():
     try:
         # Create production-like configuration
         config = EnhancedAutoMLConfig(
-            output_dir='/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl',
+            output_dir='str(Path(__file__).parent.parent.parent / "data" / "automl")',
             time_budget_secs=300,  # 5 minutes
             max_models=5,          # Small number for testing
             nfolds=3,              # 3-fold CV for speed
@@ -259,7 +259,7 @@ def test_integration_pipeline():
         logger.info("✅ Pipeline initialized successfully")
         
         # Run pipeline with small data
-        data_path = "/Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/automl/full_production_balanced_data.csv"
+        data_path = "str(Path(__file__).parent.parent.parent / "data" / "automl")/full_production_balanced_data.csv"
         
         if not os.path.exists(data_path):
             logger.error(f"Test data not found: {data_path}")

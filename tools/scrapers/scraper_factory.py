@@ -122,10 +122,10 @@ class ScraperFactory:
             # Use the provided data directory
             self.data_dir = Path(self.config["data_dir"])
         else:
-            # Fallback: Get the project root directory (TriAgent folder)
+            # Fallback: Use framework data directory
             current_file = Path(__file__)
-            project_root = current_file.parent.parent.parent.parent  # Go up from tools/scrapers/scraper_factory.py to TriAgent root
-            self.data_dir = project_root / "triagent" / "data" / "scraping" / "output"
+            framework_root = current_file.parent.parent.parent  # Go up from tools/scrapers/scraper_factory.py to framework
+            self.data_dir = framework_root / "data" / "scraping" / "output"
         
         # Create directories safely
         try:

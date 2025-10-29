@@ -13,22 +13,41 @@ import json
 from typing import Dict, Any, List, Optional
 from typing_extensions import TypedDict
 from pathlib import Path
+import asyncio
+import subprocess
+import re
+import os
+import sys
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
 from datetime import datetime
 from pydantic import BaseModel, Field
 
 from .base_agent import BaseAgent, AgentConfig
-from core.configuration import load_configuration
-from graph.state import ResearchSubAgentState, ResearchFinding, EvidenceItem
-from core import (
-    research_sub_agent_system_prompt,
-    research_execution_prompt,
-    compress_research_system_prompt,
-    compress_research_simple_human_message,
-    get_today_str,
-    get_timestamp,
-)
+try:
+    from ..core.configuration import load_configuration
+    from ..graph.state import ResearchSubAgentState, ResearchFinding, EvidenceItem
+except ImportError:
+    from core.configuration import load_configuration
+    from graph.state import ResearchSubAgentState, ResearchFinding, EvidenceItem
+try:
+    from ..core import (
+        research_sub_agent_system_prompt,
+        research_execution_prompt,
+        compress_research_system_prompt,
+        compress_research_simple_human_message,
+        get_today_str,
+        get_timestamp,
+    )
+except ImportError:
+    from core import (
+        research_sub_agent_system_prompt,
+        research_execution_prompt,
+        compress_research_system_prompt,
+        compress_research_simple_human_message,
+        get_today_str,
+        get_timestamp,
+    )
 
 
 class ResearchClaim(BaseModel):
@@ -99,6 +118,8 @@ class ResearchSubAgent(BaseAgent):
         self.logger.info("Research Sub-Agent initialized")
         # Central configuration
         self.configuration = load_configuration()
+        # Prefer subprocess-based RAG runner for isolation
+        self.use_rag_subprocess: bool = True
         
         # Optional JSONL tracing
         self._trace_dir = Path("data/output/traces/research_sub_agent")
@@ -125,6 +146,109 @@ class ResearchSubAgent(BaseAgent):
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except Exception:
             pass
+
+    def _rag_runner_path(self) -> Path:
+        # research_sub_agent.py → agents/ → triagent_framework/ → tools/rag/rag_tool_runner.py
+        here = Path(__file__).resolve()
+        triagent_framework_dir = here.parent.parent  # .../triagent_framework
+        runner = triagent_framework_dir / "tools" / "rag" / "rag_tool_runner.py"
+        return runner
+
+    def _parse_rag_stdout(self, stdout_text: str) -> Dict[str, Any]:
+        try:
+            m = re.search(r"JSON_RESULT_START\n([\s\S]*?)\nJSON_RESULT_END", stdout_text)
+            if not m:
+                return json.loads(stdout_text)
+            return json.loads(m.group(1))
+        except Exception:
+            return {}
+
+    async def _run_rag_subprocess(self, query: str, per_source_m: int = 30, per_source_n: int = 8, max_articles: int = 8, timeout_secs: int = 300) -> Dict[str, Any]:
+        runner = self._rag_runner_path()
+        if not runner.exists():
+            self.logger.warning(f"rag_tool_runner.py not found at: {runner}")
+            return {}
+        env = os.environ.copy()
+        env["TRIAGENT_RAG_SINGLE_PROCESS"] = "1"
+        env.setdefault("JOBLIB_MULTIPROCESSING", "0")
+        env.setdefault("OMP_NUM_THREADS", "1")
+        env.setdefault("MKL_NUM_THREADS", "1")
+        env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        env.setdefault("NUMEXPR_NUM_THREADS", "1")
+        env["PER_SOURCE_M"] = str(per_source_m)
+        env["PER_SOURCE_N"] = str(per_source_n)
+        env["TRIAGENT_MAX_ARTICLES"] = str(max_articles)
+        # Force FAISS mode to avoid ChromaDB concurrency issues
+        env["TRIAGENT_VECTOR_DB"] = "faiss"
+        env["TRIAGENT_RAG_SERVER_MODE"] = "false"
+        try:
+            run_id = uuid.uuid4().hex
+            env.setdefault("TRIAGENT_DATA_DIR", f"/tmp/triagent_run_{run_id}")
+        except Exception:
+            pass
+
+        def _invoke():
+            return subprocess.run(
+                [sys.executable, str(runner), query],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+                env=env,
+            )
+
+        try:
+            proc = await asyncio.wait_for(asyncio.to_thread(_invoke), timeout=timeout_secs)
+        except asyncio.TimeoutError:
+            self.logger.warning(f"RAG subprocess timed out for query: {query[:120]}")
+            return {}
+        stdout_text = proc.stdout or ""
+        if proc.returncode != 0:
+            self.logger.warning(f"RAG subprocess exit code {proc.returncode}. Output head: {stdout_text[:400]}")
+            return {}
+        return self._parse_rag_stdout(stdout_text)
+
+    def _safe_normalize_score(self, value: Any, default: float = 0.5) -> float:
+        try:
+            v = float(value)
+            if not (v == v) or v == float('inf') or v == float('-inf'):
+                return default
+            if v > 1.0:
+                v = v / 100.0
+            if v < 0.0:
+                v = 0.0
+            if v > 1.0:
+                v = 1.0
+            return v
+        except Exception:
+            return default
+
+    async def _grade_evidence_llm(self, topic_name: str, query: str, content: str) -> Dict[str, float]:
+        try:
+            model = getattr(self, "model", None)
+            if model is None:
+                return {"relevance_score": 0.5, "grounding_score": 0.0}
+            system_msg = SystemMessage(content=(
+                "You are a strict research evidence grader. Score both: (1) relevance to the research query/topic,"
+                " and (2) grounding (factual support and credibility). Return a JSON object with fields:"
+                " relevance_score, grounding_score, each in [0,1]."
+            ))
+            excerpt = content[:1200]
+            human_msg = HumanMessage(content=(
+                f"Topic: {topic_name}\nQuery: {query}\n\nEvidence excerpt:\n{excerpt}\n\n"
+                "Respond with JSON only, like: {\"relevance_score\":0.72,\"grounding_score\":0.55}"
+            ))
+            resp = await model.ainvoke([system_msg, human_msg])
+            text = str(getattr(resp, 'content', resp))
+            try:
+                data = json.loads(text)
+                rel = self._safe_normalize_score(data.get("relevance_score"), 0.5)
+                grd = self._safe_normalize_score(data.get("grounding_score"), 0.0)
+                return {"relevance_score": rel, "grounding_score": grd}
+            except Exception:
+                return {"relevance_score": 0.5, "grounding_score": 0.0}
+        except Exception:
+            return {"relevance_score": 0.5, "grounding_score": 0.0}
     
     async def _initialize_data_availability(self, research_context: Dict[str, Any]):
         """
@@ -551,13 +675,16 @@ class ResearchSubAgent(BaseAgent):
             # Initialize data availability check
             await self._initialize_data_availability(research_context)
             
-            # Initialize comprehensive data sources with OptimizedRAGRunner
-            try:
-                await self._initialize_comprehensive_data_sources(research_context)
-                self.logger.info("✅ OptimizedRAGRunner initialized successfully")
-            except Exception as e:
-                self.logger.warning(f"Comprehensive data source initialization failed: {e}")
-                self.logger.warning("Will use fallback individual tools")
+            # Initialize comprehensive data sources only if the tool supports it
+            if hasattr(self.rag_tool, 'initialize') and callable(getattr(self.rag_tool, 'initialize', None)):
+                try:
+                    await self._initialize_comprehensive_data_sources(research_context)
+                    self.logger.info("✅ OptimizedRAGRunner initialized successfully")
+                except Exception as e:
+                    self.logger.warning(f"Comprehensive data source initialization failed: {e}")
+                    self.logger.warning("Will use fallback individual tools")
+            else:
+                self.logger.info("Skipping comprehensive tool initialization (adapter mode)")
             
             # Step 1: Plan research approach
             research_plan = self._create_research_plan(topic, research_context)
@@ -636,23 +763,77 @@ class ResearchSubAgent(BaseAgent):
             topic_description = topic.get("topic_description", "")
             research_questions = topic.get("research_questions", [])
             
-            # Create research queries based on topic and context
-            queries = []
-            
-            # Add topic-specific queries
-            for question in research_questions:
-                queries.append(f"Research question: {question}")
-            
-            # Add context-based queries
+            # Create research queries based on topic and context (refined, topic-bound)
+            queries: List[str] = []
+
+            # Extract acceptance criteria and topic keywords from Brief-2
+            acceptance_criteria = ""
             brief_1 = context.get("brief_1", {}) if isinstance(context, dict) else {}
-            brief_2 = context.get("brief_2", {}) if isinstance(context, dict) else {}
+            brief_2_raw = context.get("brief_2") if isinstance(context, dict) else None
             
-            if brief_1.get("research_brief"):
-                queries.append(f"Background: {brief_1['research_brief'][:200]}...")
-            
-            if brief_2.get("evidence_hooks"):
-                for hook in brief_2["evidence_hooks"][:3]:  # Top 3 hooks
-                    queries.append(f"Evidence hook: {hook.get('research_question', '')}")
+            # Handle brief_1 and brief_2 as either dict or string
+            if isinstance(brief_1, str):
+                brief_1_text = brief_1
+                brief_1 = {"research_brief": brief_1_text}
+            elif isinstance(brief_1, dict):
+                brief_1_text = brief_1.get("research_brief", "")
+            else:
+                brief_1_text = ""
+                brief_1 = {}
+                
+            brief_2_text = brief_2_raw if isinstance(brief_2_raw, str) else ""
+            if isinstance(brief_2_raw, dict):
+                brief_2_text = brief_2_raw.get("research_brief", "") or str(brief_2_raw)
+                
+            if isinstance(context, dict):
+                rc = context.get("acceptance_criteria") or context.get("criteria")
+                if isinstance(rc, str):
+                    acceptance_criteria = rc[:240]
+
+            # Heuristic: extract top keywords from Brief-2 text (comma/space split)
+            topic_keywords: List[str] = []
+            try:
+                for token in re.split(r"[\s,;:/]+", brief_2_text.lower())[:30]:
+                    if token and token.isalpha() and len(token) > 2:
+                        if token not in topic_keywords:
+                            topic_keywords.append(token)
+                topic_keywords = topic_keywords[:8]
+            except Exception:
+                topic_keywords = []
+
+            # Build primary query strictly tied to topic_name and acceptance criteria
+            base_query = f"{topic_name}." if topic_name else ""
+            if acceptance_criteria:
+                base_query = f"{base_query} Acceptance: {acceptance_criteria}."
+            if topic_keywords:
+                base_query = f"{base_query} Keywords: {' '.join(topic_keywords)}."
+            if brief_1_text:
+                base_query = f"{base_query} Context: {brief_1_text[:200]}..."
+            if base_query:
+                queries.append(base_query)
+
+            # Augment with question-based variants plus negatives to avoid prior urls
+            negatives = []
+            try:
+                # Include cross-subagent exclusions if provided by supervisor
+                excluded_urls_ctx = []
+                if isinstance(context, dict):
+                    excluded_urls_ctx = context.get("excluded_urls", []) or []
+                seen_urls = {e.get('metadata', {}).get('url') for e in self.evidence_retrieved if isinstance(e, dict)}
+                seen_urls.update({u for u in excluded_urls_ctx if isinstance(u, str)})
+                negatives = [f"-url:{u}" for u in list(seen_urls)[:5] if u]
+            except Exception:
+                negatives = []
+
+            for question in research_questions or [f"What are the key aspects of {topic_name}?"]:
+                q = f"{topic_name}: {question}"
+                if acceptance_criteria:
+                    q = f"{q} Acceptance: {acceptance_criteria}"
+                if topic_keywords:
+                    q = f"{q} Keywords: {' '.join(topic_keywords)}"
+                if negatives:
+                    q = f"{q} {' '.join(negatives)}"
+                queries.append(q)
             
             plan = {
                 "topic_name": topic_name,
@@ -733,8 +914,16 @@ class ResearchSubAgent(BaseAgent):
         try:
             self.logger.info(f"Executing research iteration {iteration + 1} with REAL tools")
             
-            # Get research queries for this iteration
+            # Get research queries for this iteration, with paraphrases to widen breadth
             research_queries = research_plan.get("research_queries", [])
+            if iteration == 0 and research_queries:
+                seed = research_queries[0]
+                # Add two paraphrases for wider recall
+                research_queries = [
+                    seed,
+                    f"{seed} systematic review clinical trials",
+                    f"{seed} biomarkers cohort study meta-analysis",
+                ] + research_queries[1:]
             if iteration < len(research_queries):
                 query = research_queries[iteration]
             else:
@@ -790,18 +979,106 @@ class ResearchSubAgent(BaseAgent):
                     self.logger.warning(f"LLM-only synthesis using prompts failed: {inner_e}")
                     real_evidence = []
             
-            # Store real evidence
+            # Store real evidence with scoring
             for evidence in real_evidence:
                 evidence_id = str(uuid.uuid4())
                 evidence["evidence_id"] = evidence_id
+                # Ensure required fields for downstream validation
+                try:
+                    meta = evidence.get("metadata", {}) if isinstance(evidence.get("metadata"), dict) else {}
+                    url = meta.get("url") or evidence.get("url") or ""
+                    doi = meta.get("doi") or evidence.get("doi") or ""
+                    # Set source_citation preferring DOI then URL
+                    evidence["source_citation"] = doi or url or ""
+                    # Guarantee non-empty title/content
+                    title = evidence.get("title")
+                    content = evidence.get("content")
+                    if not isinstance(title, str) or not title.strip():
+                        # Fallback to trimmed content
+                        trimmed = (content or "").strip()
+                        evidence["title"] = (trimmed[:80] + "...") if len(trimmed) > 80 else (trimmed or "unknown")
+                    if not isinstance(content, str) or len(content.strip()) < 120:
+                        # Skip overly short snippets to avoid validation warnings
+                        continue
+                except Exception:
+                    pass
                 self.evidence_ids.append(evidence_id)
                 self.evidence_retrieved.append(evidence)
                 
-                # Calculate relevance score for real evidence (simple heuristic when graders missing)
-                relevance_score = 0.5
-                evidence["relevance_score"] = relevance_score
-                self.relevance_scores.append(relevance_score)
+                # Assign scores from available signals; fallback to LLM grader, then heuristic
+                rel = None
+                grd = None
+                try:
+                    # Prefer runner scores if present
+                    rel = evidence.get("relevance_score") or evidence.get("final_similarity_score") or evidence.get("re_rank_score") or evidence.get("similarity_score")
+                    rel = self._safe_normalize_score(rel, 0.5)
+                except Exception:
+                    rel = 0.5
+                try:
+                    # Optionally grade with LLM for grounding/relevance
+                    graded = await self._grade_evidence_llm(
+                        topic_name=research_plan.get("topic_name", "Unknown Topic"),
+                        query=query,
+                        content=str(evidence.get("content", ""))
+                    )
+                    # Blend: take LLM grounding; average relevance with runner score
+                    grd = graded.get("grounding_score", 0.0)
+                    llm_rel = graded.get("relevance_score", 0.5)
+                    rel = (rel + llm_rel) / 2.0 if isinstance(rel, float) else llm_rel
+                except Exception:
+                    grd = 0.0 if grd is None else grd
+                if grd is None:
+                    grd = 0.0
+                evidence["relevance_score"] = rel
+                evidence["grounding_score"] = grd
+                self.relevance_scores.append(rel)
             
+            # Per-topic deduplication and diversity: drop duplicates and downweight repetitive sources
+            try:
+                # Dedup by URL or title
+                seen: set = set()
+                deduped: List[Dict[str, Any]] = []
+                for ev in real_evidence:
+                    url = (ev.get('metadata', {}) or {}).get('url')
+                    key = url or ev.get('title')
+                    if key and key not in seen:
+                        seen.add(key)
+                        deduped.append(ev)
+                # Optional: simple diversity by source_type order and retrieval grading
+                source_buckets: Dict[str, List[Dict[str, Any]]] = {}
+                for ev in deduped:
+                    st = ev.get('source_type', 'unknown')
+                    source_buckets.setdefault(st, []).append(ev)
+                # Interleave different sources
+                interleaved: List[Dict[str, Any]] = []
+                while any(source_buckets.values()):
+                    for st in list(source_buckets.keys()):
+                        bucket = source_buckets.get(st, [])
+                        if bucket:
+                            interleaved.append(bucket.pop(0))
+                # If retrieval grader is available, filter low-relevance overlaps
+                graded_evidence: List[Dict[str, Any]] = []
+                if hasattr(self, 'retrieval_grader') and self.retrieval_grader is not None:
+                    for ev in interleaved:
+                        try:
+                            grade = await self.retrieval_grader.execute({
+                                "content": ev.get("content", ""),
+                                "query": query,
+                                "context": {"topic": research_plan.get("topic_name", "")},
+                                "grading_type": "comprehensive",
+                            })
+                            score = ((grade or {}).get("grading_result", {}) or {}).get("overall_score", 0.0)
+                            if score >= 0.65:
+                                ev["relevance_score"] = max(ev.get("relevance_score", 0.0), score)
+                                graded_evidence.append(ev)
+                        except Exception:
+                            graded_evidence.append(ev)
+                    real_evidence = graded_evidence
+                else:
+                    real_evidence = interleaved
+            except Exception:
+                pass
+
             iteration_result = {
                 "iteration": iteration + 1,
                 "queries_executed": [query],
@@ -1097,77 +1374,60 @@ class ResearchSubAgent(BaseAgent):
             real_evidence = []
             topic_name = research_plan.get("topic_name", "Unknown Topic")
             
-            # Require a RAG adapter with process_query
-            if not self.rag_tool or not hasattr(self.rag_tool, 'process_query'):
-                self.logger.warning("RAG tool adapter with process_query is required")
-                return []
-            
-            # Use OptimizedRAGRunner to process query through complete pipeline
-            # This will automatically:
-            # 1. Check for existing scraped files at:
-            #    - /Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/scraping/scraped/biorxiv/biorxiv.json
-            #    - /Users/keremdelikoyun/Desktop/TriAgent/framework/triagent_framework/data/scraping/scraped/medrxiv/medrxiv.json
-            # 2. Index them into vector databases (one-time initialization)
-            # 3. Process query through web search + vector database search + full-text article fetching
-            # 4. Return comprehensive results from all sources
-            
-            self.logger.info(f"🔍 Executing research using OptimizedRAGRunner for: {query[:100]}...")
-            # Trace start
+            # Prefer subprocess runner to isolate event loop and signals
+            self.logger.info(f"🔍 Executing research via rag_tool_runner subprocess for: {query[:100]}...")
             try:
-                self._trace_write("rag_query_start", {"query": query[:300], "iteration": iteration + 1})
+                self._trace_write("rag_query_start", {"query": query[:300], "iteration": iteration + 1, "mode": "subprocess"})
             except Exception:
                 pass
-            rag_result = await self.rag_tool.process_query(query)
-            # Trace response meta
+            rag_result = await self._run_rag_subprocess(query)
             try:
-                status = (rag_result or {}).get("status")
-                final_len = len((rag_result or {}).get("final_results", []))
-                self._trace_write("rag_query_response", {"status": status, "final_results_len": final_len})
+                # For runner, we mainly have per_source_results
+                per_source = (rag_result or {}).get("per_source_results", {})
+                total = sum(len(v or []) for v in per_source.values()) if isinstance(per_source, dict) else 0
+                self._trace_write("rag_query_response", {"per_source_total": total})
             except Exception:
                 pass
-            
-            if not rag_result or rag_result.get("status") != "success":
-                self.logger.warning("RAG query failed; returning empty evidence")
+            if not rag_result:
+                self.logger.warning("RAG subprocess returned no result")
+                return []
+            # Gather items from all sources
+            aggregated: List[Dict[str, Any]] = []
+            per_source = rag_result.get("per_source_results", {}) if isinstance(rag_result, dict) else {}
+            for src, items in (per_source or {}).items():
+                if not isinstance(items, list):
+                    continue
+                for result in items:
+                    aggregated.append({
+                        "title": result.get("title", "Research Result"),
+                        "content": result.get("content", result.get("text", "")),
+                        "source_type": src,
+                        "tool_used": "rag_tool_runner",
+                        "relevance_score": result.get("re_rank_score", result.get("similarity_score", 0.0)),
+                        "grounding_score": 0.0,
+                        "provenance": {
+                            "source": result.get("source", src),
+                            "iteration": iteration + 1,
+                            "query": query,
+                            "vector_db": result.get("vector_db", "unknown")
+                        },
+                        "metadata": {
+                            "topic": research_plan.get("topic_name", "Unknown Topic"),
+                            "iteration": iteration + 1,
+                            "doi": result.get("doi", result.get("metadata", {}).get("doi", "")),
+                            "authors": result.get("authors", result.get("metadata", {}).get("authors", [])),
+                            "date": result.get("date", result.get("metadata", {}).get("date", "")),
+                            "is_full_document": result.get("is_full_document", False),
+                            "retrieval_type": result.get("retrieval_type", result.get("type", "chunk")),
+                            "url": result.get("url", result.get("metadata", {}).get("url", ""))
+                        }
+                    })
+            if not aggregated:
+                self.logger.info("No evidence aggregated from subprocess retrieval")
                 return []
             
-            # Extract results from the pipeline
-            final_results = rag_result.get("final_results", [])
-            if not final_results:
-                self.logger.info("No evidence found from OptimizedRAGRunner")
-                return []
-            
-            # Convert to evidence format
-            for result in final_results:
-                evidence = {
-                    "title": result.get("title", "Research Result"),
-                    "content": result.get("content", ""),
-                    "source_type": result.get("source_type", "research"),
-                    "tool_used": "OptimizedRAGRunner",
-                    "relevance_score": result.get("final_similarity_score", 0.0),
-                    "grounding_score": 0.0,  # Will be updated by retrieval grader
-                    "provenance": {
-                        "source": result.get("source", "research"),
-                        "iteration": iteration + 1,
-                        "query": query,
-                        "vector_db": result.get("vector_db", "unknown")
-                    },
-                    "metadata": {
-                        "topic": topic_name,
-                        "iteration": iteration + 1,
-                        "doi": result.get("metadata", {}).get("doi", ""),
-                        "authors": result.get("metadata", {}).get("authors", []),
-                        "date": result.get("metadata", {}).get("date", ""),
-                        "is_full_document": result.get("is_full_document", False),
-                        "retrieval_type": result.get("retrieval_type", "chunk"),
-                        "url": result.get("metadata", {}).get("url", "")
-                    }
-                }
-                real_evidence.append(evidence)
-            
-            self.logger.info(f"✅ RAG research completed: {len(real_evidence)} evidence items")
-            self.logger.info(f"📊 Pipeline results: {rag_result.get('pipeline_results', {})}")
-            
-            return real_evidence
+            self.logger.info(f"✅ RAG research completed: {len(aggregated)} evidence items (subprocess)")
+            return aggregated
             
         except Exception as e:
             self.logger.error(f"Real research execution failed: {e}")

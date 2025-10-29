@@ -128,14 +128,14 @@ class TriAgentWorkflow:
             # Import agents
             from agents.scoping_agent import ScopingAgent
             from agents.data_analysis_agent import DataAnalysisAgent
-            from agents.deep_research_agent import DeepResearchAgent
+            from agents.deep_research_agent_supervised import DeepResearchAgentSupervised
             from agents.report_generation_agent import ReportGenerationAgent
             
             # Initialize agents
             self.agents = {
                 "scoping": ScopingAgent(),
                 "data_analysis": DataAnalysisAgent(),
-                "deep_research": DeepResearchAgent(),
+                "deep_research": DeepResearchAgentSupervised(),
                 "report_generation": ReportGenerationAgent()
             }
             
