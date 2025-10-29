@@ -4,19 +4,19 @@ TriAgent is a modular, LangGraph-powered research and AutoML framework that auto
 
 # 🔍 What TriAgent Does
 
-TriAgent orchestrates an end-to-end research and modeling pipeline:
-	1.	🧭 Scoping & Research Brief Generation → creates Brief-1
-	2.	📊 Data Analysis + AutoML → performs EDA, trains models, and exports artifacts (Brief-2)
-	3.	🔬 Deep Research with RAG → performs retrieval-augmented research with supervised orchestration
-	4.	📝 Final Report Generation → synthesizes findings into a report (optional PDF export + quality grading)
+TriAgent orchestrates an end-to-end research and modeling pipeline:  
+1.	🧭 Scoping & Research Brief Generation → creates Brief-1  
+2.	📊 Data Analysis + AutoML → performs EDA, trains models, and exports artifacts (Brief-2)  
+3.	🔬 Deep Research with RAG → performs retrieval-augmented research with supervised orchestration  
+4.	📝 Final Report Generation → synthesizes findings into a report (optional PDF export + quality grading)  
 
-It unifies LLMs (Anthropic, OpenAI, AWS Bedrock), local RAG, web search/scraping, and AutoML tools (H2O, scikit-learn) into one cohesive system.
+It unifies LLMs (Anthropic, OpenAI, AWS Bedrock), local RAG, web search/scraping, and AutoML tools (H2O, scikit-learn) into one cohesive system.  
 
-# 🧩 Prerequisites
+# 🧩 Prerequisites  
 
-•	🐍 Python 3.10+ (Docker image uses 3.13)
-•	☕ Java runtime for H2O AutoML (default-jre-headless is installed in Docker)
-•	🔑 API keys (add to .env): ANTHROPIC_API_KEY, OPENAI_API_KEY, TAVILY_API_KEY, LANGCHAIN_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
+•	🐍 Python 3.10+ (Docker image uses 3.13)  
+•	☕ Java runtime for H2O AutoML (default-jre-headless is installed in Docker)  
+•	🔑 API keys (add to .env): ANTHROPIC_API_KEY, OPENAI_API_KEY, TAVILY_API_KEY, LANGCHAIN_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION  
 
 # 🐳 Run with Docker
 
@@ -25,7 +25,7 @@ Build the image (fresh build)
 docker compose build --no-cache triagent
 ```
 
-Run interactively with mounted local data/reports
+Run interactively with mounted local data/
 ```bash
 docker compose run --rm triagent
 ```
