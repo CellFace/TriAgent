@@ -35,8 +35,8 @@ docker compose run --rm triagent
 Implemented in graph/, executed by triagent.main:
 
 # 1️⃣ Scoping (scoping node)
-•	Clarifies user goal; may pause for input 🧑‍💻
-•	Produces Brief-1 with assumptions, open questions, and seed ideas
+•	Clarifies user goal; may pause for input 🧑‍💻  
+•	Produces Brief-1 with assumptions, open questions, and seed ideas  
 
 # 2️⃣ Data Analysis (data_analysis node)
 •	Runs EDA and H2O AutoML
